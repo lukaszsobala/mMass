@@ -282,14 +282,9 @@ disable autodetection.
 ## Building packages
 
 The release packages are built by the GitHub workflows in `.github/workflows/`,
-with the Python version set in `packaging/wxpython-wheel.env`. wxPython 4.3.1
-has no PyPI wheels for Python 3.15, so
-`.github/workflows/windows-macos-wxpython-wheel.yml` builds the Windows and
-macOS ones from the sdist, once, and keeps them as assets of the
-`wxpython-<version>-windows-r<revision>` and `-macos-r<revision>` prereleases
-(for Linux, see below). Without such a wheel, `pip install -e .` on Python 3.15
-builds wxPython itself, which takes an hour or two and needs Visual Studio or
-Xcode.
+with the Python and wxPython versions set in `packaging/wxpython-wheel.env`.
+The Windows and macOS installers use wxPython's PyPI wheels (for Python 3.15,
+wxPython 4.3.2 or later); for Linux, see below.
 
 A wheel and source distribution are built with:
 
@@ -351,7 +346,7 @@ Local build, in an `almalinux:9` container (`docker run -it -v "$PWD:/src" -w /s
 packaging/linux/install_build_deps.sh
 packaging/linux/install_packaging_tools.sh /usr/local/bin   # nfpm, appimagetool
 export PATH="$(packaging/linux/install_python.sh 3.15 /opt/venv):$PATH"
-packaging/linux/build_wxpython_wheel.sh 4.3.1 wheelhouse    # slow; or reuse a wheel
+packaging/linux/build_wxpython_wheel.sh 4.3.2 wheelhouse    # slow; or reuse a wheel
 python -m pip install wheelhouse/wxpython-*.whl -e . pyinstaller
 python packaging/linux/build_linux_packages.py
 packaging/linux/smoke_test.sh build/dist/linux/mmass/mmass

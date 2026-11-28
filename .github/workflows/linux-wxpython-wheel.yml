@@ -35,7 +35,7 @@ jobs:
         run: dnf install -y -q git
 
       - name: Check out source
-        uses: actions/checkout@v6
+        uses: actions/checkout@v7
 
       - name: Read wheel settings
         run: |
