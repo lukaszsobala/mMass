@@ -16,10 +16,10 @@ set -euo pipefail
 VERSION="${1:?Python version (X.Y) required}"
 VENV_DIR="$(realpath -m "${2:?virtual environment directory required}")"
 
-UV_VERSION="0.13.0"
+UV_VERSION="0.13.10"
 case "$(uname -m)" in
-    x86_64) UV_SHA256="1468ebd5a5541121837c5a2817b9972ba6090fa6caa3d142620850a47fb75154" ;;
-    aarch64) UV_SHA256="3ccfb6af6e242433eb552f7d9676abd5412c6595c497e990d9c8cb7b5bd4d2c3" ;;
+    x86_64) UV_SHA256="bf65ac1a0af10f92c522d91ac096c7c0a39657647b155577e7836c2cbbb4526c" ;;
+    aarch64) UV_SHA256="14590f644805a6234ffe071154340669e38137f38e60aa9629690119704107d2" ;;
     *) echo "Unsupported architecture: $(uname -m)" >&2; exit 2 ;;
 esac
 

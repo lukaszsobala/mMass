@@ -9,35 +9,28 @@ permissions:
   contents: write
 
 jobs:
-  wxpython-wheel:
-    uses: ./.github/workflows/windows-macos-wxpython-wheel.yml
-    with:
-      runner: macos-latest
-
   build-macos-installer:
-    needs: wxpython-wheel
     # macos-latest is Apple Silicon (arm64); the build targets arm64 only.
     runs-on: macos-latest
 
     steps:
       - name: Check out source
-        uses: actions/checkout@v6
+        uses: actions/checkout@v7
+
+      - name: Read build settings
+        shell: bash
+        run: grep -E '^[A-Z_]+=' packaging/wxpython-wheel.env | tr -d '\r' >> "$GITHUB_ENV"
 
       - name: Set up Python
-        uses: actions/setup-python@v6
+        uses: actions/setup-python@v7
         with:
-          python-version: ${{ needs.wxpython-wheel.outputs.python-version }}
-
-      - name: Download wxPython wheel
-        uses: actions/download-artifact@v8
-        with:
-          name: wxpython-wheel
-          path: wheelhouse
+          python-version: ${{ env.PYTHON_VERSION }}
 
       - name: Install Python dependencies
         run: |
           python -m pip install --upgrade pip
-          python -m pip install wheelhouse/*.whl
+          # a wheel only: never an hour-long build from the sdist
+          python -m pip install --only-binary wxPython "wxPython==${WXPYTHON_VERSION}"
           python -m pip install -e .
           python -m pip install pyinstaller
 
