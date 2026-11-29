@@ -2271,7 +2271,7 @@ class mainFrame(wx.Frame):
             wildcard = (
                 "All supported formats|fid;*.msd;*.mzData;*.mzdata*;*.mzXML;*.mzxml;"
                 "*.mzML;*.mzml;*.xml;*.XML;*.mgf;*.MGF;*.txt;*.xy;*.asc;"
-                "*.mzML.gz;*.mzXML.gz;*.mzData.gz;*.mgf.gz;*"
+                "*.mzML.gz;*.mzXML.gz;*.mzData.gz;*.mgf.gz;*.xml.gz;*"
                 + session.SESSION_EXTENSION
                 + "|"
                 + session.SESSION_WILDCARD

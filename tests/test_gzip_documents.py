@@ -114,3 +114,11 @@ def test_a_gzip_file_is_not_rewritten_in_place(tmp_path, capsys):
     assert status == 1
     assert "does not write them" in capsys.readouterr().err
     assert path.read_bytes() == before
+
+
+def test_a_bruker_dataset_folder_ending_in_gz_is_still_one(tmp_path):
+    fid = tmp_path / "dataset.gz" / "0_A1" / "1" / "1SRef" / "fid"
+    fid.parent.mkdir(parents=True)
+    fid.write_bytes(b"")
+
+    assert doc.documentType(str(tmp_path / "dataset.gz")) == "bruker"

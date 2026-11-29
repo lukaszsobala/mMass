@@ -11,6 +11,7 @@ import base64
 import gzip
 import os
 import shutil
+import zlib
 
 import numpy
 import pytest
@@ -69,6 +70,15 @@ def test_numpress_decodes_as_the_reference(kind, withZlib, encoded, expected):
 def test_an_empty_numpress_array(kind):
     assert _values(b"", kind).tolist() == []
     assert _values(b"", kind + "+zlib").tolist() == []
+
+
+@pytest.mark.parametrize("kind", ["linear", "slof"])
+def test_an_empty_array_as_the_reference_encoder_writes_it(kind):
+    # MSNumpress.cpp writes the fixed point alone, as 0, for no values
+    header = bytes(8)
+
+    assert _values(header, kind).tolist() == []
+    assert _values(zlib.compress(header), kind + "+zlib").tolist() == []
 
 
 # the linear ones of one or two values have no half-byte stream to cut into
@@ -244,6 +254,17 @@ def test_a_gzip_mgf(tmp_path):
 
     scanlist = mspy.parseMGF(str(path)).scanlist()
     assert scanlist and [meta["title"] for meta in scanlist.values()] == ["a", "b"]
+
+
+def test_mspy_load_sniffs_a_gzip_xml(tmp_path):
+    path = str(tmp_path / "export.xml")
+    mspy.writeMZML(_scan(), {"title": ""}).write(path)
+    path = _gzip(path)
+
+    scan = mspy.load(path)
+
+    assert isinstance(scan, mspy.scan)
+    assert len(scan.profile) == 200
 
 
 def test_a_gzip_file_without_the_extension_reads(tmp_path):

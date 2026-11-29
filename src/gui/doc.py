@@ -2989,7 +2989,11 @@ def documentType(path):
     # get filename and extension (the one under .gz of a compressed file)
     fileName = os.path.split(path)[1]
     extension = mspy.compressed.splitName(fileName)[1]
-    if mspy.compressed.isGzipName(fileName) and extension not in mspy.compressed.GZIP_FORMATS:
+    if (
+        mspy.compressed.isGzipName(fileName)
+        and extension not in mspy.compressed.GZIP_FORMATS
+        and not os.path.isdir(path)  # a Bruker dataset folder may end in .gz
+    ):
         return False
     fileName = fileName.lower()
 

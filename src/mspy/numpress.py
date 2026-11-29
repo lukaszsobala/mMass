@@ -179,6 +179,8 @@ def decodeSlof(data):
     """Values of short logged float coded bytes (uint8 array)."""
 
     fixedPoint = _fixedPoint(data)
+    if len(data) == 8:  # an empty array: the header alone, its fixed point 0
+        return numpy.empty(0)
     if (len(data) - 8) % 2:
         raise ValueError("numpress short logged float data is truncated")
     if fixedPoint == 0:
