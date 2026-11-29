@@ -37,6 +37,10 @@ jobs:
       - name: Install Python dependencies
         shell: pwsh
         run: |
+          # stop at the first failing command: otherwise a failed wheel-only
+          # install falls through to `pip install -e .`, which builds wxPython
+          # from the sdist
+          $PSNativeCommandUseErrorActionPreference = $true
           python -m pip install --upgrade pip
           # a wheel only: never an hour-long build from the sdist
           python -m pip install --only-binary wxPython "wxPython==$env:WXPYTHON_VERSION"
