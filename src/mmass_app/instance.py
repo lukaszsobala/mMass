@@ -21,6 +21,7 @@ This module imports neither wx nor the GUI.
 import errno
 import getpass
 import hashlib
+import importlib.util
 import json
 import os
 import stat
@@ -55,13 +56,32 @@ def _defaultConfigFolder():
     """
 
     if sys.platform == "win32":
-        return os.path.join(os.environ.get("APPDATA") or os.path.expanduser("~"), "mMass")
+        appdata = os.environ.get("APPDATA")
+        return os.path.join(appdata, "mMass") if appdata else _legacyWindowsFolder()
     if sys.platform == "darwin":
         return os.path.expanduser("~/Library/Application Support/mMass")
     xdg = os.environ.get("XDG_CONFIG_HOME")
     if not xdg or not os.path.isabs(xdg):
         xdg = os.path.expanduser("~/.config")
     return os.path.join(xdg, "mmass")
+
+
+def _legacyWindowsFolder():
+    """gui.config.get_legacy_windows_config_dir, without importing gui.config."""
+
+    spec = importlib.util.find_spec("gui")  # finds the package, runs nothing
+    if spec is None or not spec.submodule_search_locations:
+        return os.path.expanduser("~/mMass")
+    package = os.path.realpath(list(spec.submodule_search_locations)[0])
+
+    confdir = os.path.sep
+    for folder in package.split(os.path.sep)[:-1]:
+        path = os.path.join(confdir, folder)
+        if os.path.isdir(path):
+            confdir = path
+        if os.path.isfile(path):
+            break
+    return os.path.join(confdir, "configs")
 
 
 def _configFolder():
@@ -163,8 +183,9 @@ class Server:
     thread (the handler must pass them to the GUI thread itself).
     """
 
-    def __init__(self, listener):
+    def __init__(self, listener, lockPath=None):
         self._listener = listener
+        self._lockPath = lockPath
         self._lock = threading.Lock()
         self._pending = []
         self._handler = None
@@ -183,8 +204,12 @@ class Server:
 
     def close(self):
         self._closed = True
+        # closing a Unix listener removes its path after closing the socket;
+        # under the lock, no launch can take the dying socket for a dead one
+        # and have its replacement removed
         try:
-            self._listener.close()
+            with _Locked(self._lockPath):
+                self._listener.close()
         except OSError:
             pass
 
@@ -232,47 +257,68 @@ def _inUse(exc):
     return exc.errno == errno.EADDRINUSE
 
 
+def _lockPath():
+    """The lock file serialising the Unix socket's bind and removal."""
+
+    path, family = address()
+    return path + ".lock" if family == "AF_UNIX" else None
+
+
+class _Locked:
+    """Hold the exclusive lock on a lock file (no-op without one)."""
+
+    def __init__(self, path):
+        self._path = path
+        self._file = None
+
+    def __enter__(self):
+        if self._path is not None:
+            import fcntl
+
+            self._file = open(self._path, "a")
+            fcntl.flock(self._file, fcntl.LOCK_EX)
+        return self
+
+    def __exit__(self, *exc_info):
+        if self._file is not None:
+            self._file.close()  # releases the lock
+        return False
+
+
 def _listen():
-    """A Listener at this user's address, or None if one is there already."""
+    """A Listener at this user's address, or None if one is there already.
+
+    On Unix the whole of it runs under a lock in the private folder: a socket
+    is bound before it listens, and one left by a crash is replaced by
+    removing it, so two launches at once could otherwise each take the other
+    for a dead socket and both listen.
+    """
 
     path, family = address()
     if family == "AF_UNIX":
         _privateFolder(path)
-    try:
-        return Listener(path, family=family)
-    except OSError as exc:
-        # anything but "taken" means no instance can listen here
-        if not _inUse(exc):
-            raise
+    with _Locked(_lockPath()):
+        try:
+            return Listener(path, family=family)
+        except OSError as exc:
+            # anything but "taken" means no instance can listen here
+            if not _inUse(exc):
+                raise
+        if family != "AF_UNIX":
+            return None
 
-    # a socket left behind by an mMass that crashed answers nobody; replace
-    # it under a lock, or two launches at once could each remove the other's
-    # new socket and both listen
-    if family == "AF_UNIX":
-        import fcntl
-
-        with open(path + ".lock", "a") as lock:
-            fcntl.flock(lock, fcntl.LOCK_EX)
-            if not os.path.exists(path):
-                return _bindOrNone(path, family)
+        # taken: by a live mMass (the caller hands the files over), or by a
+        # socket an mMass that crashed left behind, which answers nobody
+        try:
+            Client(path, family=family).close()
+        except ConnectionRefusedError:
             try:
-                Client(path, family=family).close()
-            except ConnectionRefusedError:
-                try:
-                    os.unlink(path)
-                except OSError:
-                    return None
-                return _bindOrNone(path, family)
+                os.unlink(path)
+                return Listener(path, family=family)
             except OSError:
                 return None
-    # someone listens: the caller hands the files over
-    return None
-
-
-def _bindOrNone(path, family):
-    try:
-        return Listener(path, family=family)
-    except OSError:
+        except OSError:
+            return None
         return None
 
 
@@ -299,6 +345,6 @@ def claim(options):
         except OSError:
             return None
         if listener is not None:
-            return Server(listener)
+            return Server(listener, _lockPath())
         time.sleep(0.1)
     return None

@@ -294,3 +294,16 @@ def test_paths_are_never_sent_through_a_folder_others_can_enter(own_address):
         assert received == []
     finally:
         listener.close()
+
+
+def test_the_legacy_windows_folder_is_the_one_gui_config_uses():
+    config = pytest.importorskip("gui.config", reason="gui.config not importable in this environment")
+
+    assert instance._legacyWindowsFolder() == config.get_legacy_windows_config_dir()
+
+
+def test_a_closed_listener_makes_way_for_the_next_launch(own_address):
+    first = _serve(own_address)
+    first.close()
+
+    assert isinstance(_claim(_options(), own_address), instance.Server)
