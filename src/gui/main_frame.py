@@ -215,6 +215,7 @@ class mainFrame(wx.Frame):
         self.tmpScanlist = None
         self.tmpSequenceList = None
         self.tmpLibrarySaved = None
+        self.tmpParserError = None  # why the last reader thread failed, for the user
 
         # Link menu items advertise their destination URL on hover. A
         # cursor-following tooltip works on X11/Windows/macOS, but native
@@ -2227,7 +2228,7 @@ class mainFrame(wx.Frame):
 
         # parse clipboard data
         while not self.importDocumentFromClipboard(rawData, dataType="profile"):
-            dlg = dlgClipboardEditor(self, rawData)
+            dlg = dlgClipboardEditor(self, rawData, self.tmpParserError)
             if dlg.ShowModal() == wx.ID_OK:
                 rawData = dlg.data
                 dlg.Destroy()
@@ -2270,7 +2271,8 @@ class mainFrame(wx.Frame):
             # a session opens like a document (see openPaths)
             wildcard = (
                 "All supported formats|fid;*.msd;*.mzData;*.mzdata*;*.mzXML;*.mzxml;"
-                "*.mzML;*.mzml;*.xml;*.XML;*.mgf;*.MGF;*.txt;*.xy;*.asc;*"
+                "*.mzML;*.mzml;*.xml;*.XML;*.mgf;*.MGF;*.txt;*.xy;*.asc;*.csv;*.tsv;"
+                "*.fasta;*.fa;*.fsa;*.faa;*"
                 + session.SESSION_EXTENSION
                 + "|"
                 + session.SESSION_WILDCARD
@@ -5768,6 +5770,7 @@ class mainFrame(wx.Frame):
 
         # open document
         status = True
+        self.tmpParserError = None
         try:
             for i, scan in enumerate(scans):
                 before = len(self.documents)
@@ -5804,10 +5807,13 @@ class mainFrame(wx.Frame):
         if not status:
             wx.Bell()
             self.closeBatchGauge()
+            message = "There were some errors while reading selected document\nor it contains no data."
+            if self.tmpParserError:
+                message += "\n\n" + self.tmpParserError
             dlg = mwx.dlgMessage(
                 self,
                 title="Unable to open the document.",
-                message="There were some errors while reading selected document\nor it contains no data.",
+                message=message,
             )
             dlg.ShowModal()
             dlg.Destroy()
@@ -5815,9 +5821,14 @@ class mainFrame(wx.Frame):
     # ----
 
     def importDocumentFromClipboard(self, rawData, dataType="profile"):
-        """Parse data and make new document."""
+        """Parse data and make new document.
+
+        Returns whether a document was made; if not, self.tmpParserError says
+        why.
+        """
 
         before = len(self.documents)
+        self.tmpParserError = None
 
         # init processing gauge
         gauge = mwx.gaugePanel(self, "Reading data...")
@@ -5846,7 +5857,13 @@ class mainFrame(wx.Frame):
     def runDocumentParser(self, path, docType, scan=None):
         """Load spectrum document."""
 
-        document = doc.readDocument(path, docType, scan)
+        # a worker thread: keep why it failed for the message the GUI shows
+        try:
+            document = doc.readDocument(path, docType, scan)
+        except Exception as exc:
+            traceback.print_exc()
+            self.tmpParserError = doc.readErrorMessage(exc)
+            return
 
         # finalize and append document
         if document:
@@ -5868,28 +5885,12 @@ class mainFrame(wx.Frame):
     def runDocumentXYParser(self, rawData, dataType="profile"):
         """Parse XY data and make new document."""
 
-        pattern = re.compile(r"^([-0-9\.eE+]+)[ \t]*(;|,)?[ \t]*([-0-9\.eE+]*)$")
-
-        # read lines
-        data = []
-        for line in rawData.splitlines():
-            line = line.strip()
-
-            # discard comment lines
-            if not line or line[0] == "#" or line[0:3] == "m/z":
-                continue
-
-            # check pattern
-            parts = pattern.match(line)
-            if parts:
-                try:
-                    mass = float(parts.group(1))
-                    intensity = float(parts.group(3))
-                except ValueError:
-                    return
-                data.append([mass, intensity])
-            else:
-                return
+        # the same reading as a text file (header, separators, decimal commas)
+        try:
+            data = mspy.parseXYText(rawData)
+        except mspy.XYFormatError as exc:
+            self.tmpParserError = str(exc)
+            return
 
         # finalize data
         if dataType == "peaklist":

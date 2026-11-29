@@ -16,7 +16,8 @@
 # -------------------------------------------------------------------------
 
 # load libs
-import re
+import codecs
+import math
 import os.path
 
 # load objects
@@ -26,6 +27,126 @@ from . import obj_scan
 
 # PARSE SIMPLE ASCII XY
 # ---------------------
+
+# column separators, in the order they are tried; whitespace (None) comes last
+# because "100.5, 200" holds both a comma and a space
+_SEPARATORS = ("\t", ";", ",", None)
+
+# lines starting with these are comments wherever they are
+_COMMENTS = ("#", ";", "!", "%", "//")
+
+
+class XYFormatError(ValueError):
+    """Text that cannot be read as m/z and intensity columns."""
+
+
+def decodeText(raw):
+    """Text of a file in UTF-8 (with or without BOM), UTF-16 or Latin-1."""
+
+    if raw.startswith(codecs.BOM_UTF8):
+        return raw[len(codecs.BOM_UTF8):].decode("utf-8", errors="replace")
+    if raw.startswith((codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE)):
+        return raw.decode("utf-16", errors="replace")
+
+    # UTF-16 without a BOM: every other byte of ASCII text is zero
+    head = raw[:200]
+    if head and head.count(0) * 3 > len(head):
+        encoding = "utf-16-le" if head[1:2] == b"\x00" else "utf-16-be"
+        return raw.decode(encoding, errors="replace")
+
+    try:
+        return raw.decode("utf-8")
+    except UnicodeDecodeError:
+        # an instrument export with a stray "µ" in its header, say
+        return raw.decode("latin-1")
+
+
+def _number(text, decimalComma):
+    """A finite float from one column, or None."""
+
+    text = text.strip().strip("\"'").strip()
+    if decimalComma:
+        if "." in text:
+            return None
+        text = text.replace(",", ".")
+    try:
+        value = float(text)
+    except ValueError:
+        return None
+    return value if math.isfinite(value) else None
+
+
+def _point(line, separator, decimalComma=(False, True)):
+    """m/z, intensity and whether a decimal comma was read, or None.
+
+    The first two columns are read. A comma is taken for the decimal point
+    when it cannot be the separator ("100,5;2000" or "100,5<tab>2000", as
+    spreadsheets write in many locales).
+    """
+
+    parts = line.split(separator) if separator else line.split()
+    if len(parts) < 2:
+        return None
+
+    for comma in decimalComma if separator != "," else (False,):
+        mz = _number(parts[0], comma)
+        intensity = _number(parts[1], comma)
+        if mz is not None and intensity is not None:
+            return [mz, intensity], comma
+    return None
+
+
+def parseXYText(text):
+    """Read m/z and intensity columns from text, as a list of [mz, intensity].
+
+    Lines before the first data line are a header and skipped (column names,
+    instrument settings); comment lines are skipped anywhere. Columns are
+    separated by tabs, semicolons, commas or spaces; columns after the second
+    are ignored. Raises XYFormatError, naming the line, for anything else.
+    """
+
+    separator = False  # not known until the first data line
+    decimalComma = False  # seen in any data line
+    data = []
+
+    for number, line in enumerate(text.splitlines(), start=1):
+        line = line.strip()
+        if not line or line.startswith(_COMMENTS):
+            continue
+
+        # the file's separator first (set by the first data line), then the
+        # others, as lines of older files mix them ("100.0, 200" and
+        # "101.0 300"); never a comma once commas were decimal points
+        candidates = [separator] if separator is not False else []
+        candidates += [c for c in _SEPARATORS if c != separator]
+        found = None
+        for candidate in candidates:
+            if candidate is not None and candidate not in line:
+                continue
+            if candidate == "," and decimalComma:
+                continue
+            found = _point(line, candidate)
+            if found is not None:
+                if separator is False:
+                    separator = candidate
+                break
+
+        if found is not None:
+            point, comma = found
+            decimalComma = decimalComma or comma
+            data.append(point)
+
+        # lines before the first data line are a header
+        elif data:
+            shown = line if len(line) <= 40 else line[:37] + "..."
+            raise XYFormatError(
+                'line %d: expected m/z and intensity columns, found "%s"' % (number, shown)
+            )
+
+    if not data:
+        raise XYFormatError("no m/z and intensity columns found")
+
+    return data
 
 
 class parseXY:
@@ -58,7 +179,10 @@ class parseXY:
     # ----
 
     def scan(self, dataType="continuous"):
-        """Get spectrum from document."""
+        """Get spectrum from document.
+
+        Raises XYFormatError when the text holds no m/z and intensity columns.
+        """
 
         # parse file
         data = self._parseData()
@@ -78,38 +202,13 @@ class parseXY:
         # open document
         try:
             with open(self.path, "rb") as document:
-                rawData = document.readlines()
+                raw = document.read()
         except IOError:
             return False
 
-        pattern = re.compile(r"^([-0-9\.eE+]+)[ \t]*(;|,)?[ \t]*([-0-9\.eE+]*)$")
-
-        # read lines
-        data = []
-        for line in rawData:
-            # Assuming utf-8 encoding
-            line = line.strip().decode("utf-8")
-
-            # discard comment lines
-            if not line or line[0] == "#" or line[0:3] == "m/z":
-                continue
-
-            # check pattern
-            parts = pattern.match(line)
-            if parts:
-                try:
-                    mass = float(parts.group(1))
-                    intensity = float(parts.group(3))
-                except ValueError:
-                    return False
-                data.append([mass, intensity])
-            else:
-                return False
-
-        return data
+        return parseXYText(decodeText(raw))
 
     # ----
-
     def _makeScan(self, scanData, dataType):
         """Make scan object from raw data."""
 

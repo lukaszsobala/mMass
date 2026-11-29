@@ -28,7 +28,7 @@ from . import mwx
 class dlgClipboardEditor(wx.Dialog):
     """Clipboard data editor for document import."""
 
-    def __init__(self, parent, data):
+    def __init__(self, parent, data, error=None):
 
         # initialize document frame
         wx.Dialog.__init__(
@@ -40,6 +40,7 @@ class dlgClipboardEditor(wx.Dialog):
         )
 
         self.data = data
+        self.error = error  # why the data could not be read
 
         # make GUI
         sizer = self.makeGUI()
@@ -73,13 +74,12 @@ class dlgClipboardEditor(wx.Dialog):
         )
         self.data_value.SetFont(wx.SMALL_FONT)
 
-        note_label = wx.StaticText(
-            self,
-            -1,
-            "Please edit your clipboard data to consist\nof m/z and intensity columns only.\nRemove all non-digit characters.",
-            style=wx.ALIGN_CENTER,
-        )
+        note = "Please edit the data to m/z and intensity columns."
+        if self.error:
+            note = "The data could not be read:\n%s\n\n%s" % (self.error, note)
+        note_label = wx.StaticText(self, -1, note, style=wx.ALIGN_CENTER)
         note_label.SetFont(wx.SMALL_FONT)
+        note_label.Wrap(self.data_value.GetSize().GetWidth())
 
         cancel_butt = wx.Button(self, wx.ID_CANCEL, "Cancel")
         ok_butt = wx.Button(self, wx.ID_OK, "Import")
