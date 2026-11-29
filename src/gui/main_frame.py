@@ -369,7 +369,6 @@ class mainFrame(wx.Frame):
             ID_linksBiomedMSTools: "biomedmstools",
             ID_linksBLAST: "blast",
             ID_linksClustalW: "clustalw",
-            ID_linksDeltaMass: "deltamass",
             ID_linksEMBLEBI: "emblebi",
             ID_linksExpasy: "expasy",
             ID_linksFASTA: "fasta",
@@ -378,7 +377,6 @@ class mainFrame(wx.Frame):
             ID_linksNCBI: "ncbi",
             ID_linksPDB: "pdb",
             ID_linksPIR: "pir",
-            ID_linksProfound: "profound",
             ID_linksProspector: "prospector",
             ID_linksUniMod: "unimod",
             ID_linksUniProt: "uniprot",
@@ -1048,13 +1046,11 @@ class mainFrame(wx.Frame):
         linksMSTools.Append(ID_linksExpasy, "ExPASy", "")
         linksMSTools.Append(ID_linksMatrixScience, "Matrix Science", "")
         linksMSTools.Append(ID_linksProspector, "Protein Prospector", "")
-        linksMSTools.Append(ID_linksProfound, "ProFound", "")
         linksMSTools.Append(ID_linksBiomedMSTools, "Biomed MS Tools", "")
         links.Append(-1, "MS Tools", linksMSTools)
 
         linksModifications = wx.Menu()
         linksModifications.Append(ID_linksUniMod, "UniMod", "")
-        linksModifications.Append(ID_linksDeltaMass, "Delta Mass", "")
         links.Append(-1, "Modifications", linksModifications)
 
         linksSequenceDB = wx.Menu()
@@ -1067,7 +1063,7 @@ class mainFrame(wx.Frame):
 
         linksSequenceTools = wx.Menu()
         linksSequenceTools.Append(ID_linksBLAST, "BLAST", "")
-        linksSequenceTools.Append(ID_linksClustalW, "ClustalW", "")
+        linksSequenceTools.Append(ID_linksClustalW, "Clustal Omega", "")
         linksSequenceTools.Append(ID_linksFASTA, "FASTA", "")
         linksSequenceTools.Append(ID_linksMUSCLE, "MUSCLE", "")
         links.Append(-1, "Sequence Tools", linksSequenceTools)
@@ -1079,10 +1075,8 @@ class mainFrame(wx.Frame):
         self.Bind(wx.EVT_MENU, self.onLibraryLink, id=ID_linksExpasy)
         self.Bind(wx.EVT_MENU, self.onLibraryLink, id=ID_linksMatrixScience)
         self.Bind(wx.EVT_MENU, self.onLibraryLink, id=ID_linksProspector)
-        self.Bind(wx.EVT_MENU, self.onLibraryLink, id=ID_linksProfound)
         self.Bind(wx.EVT_MENU, self.onLibraryLink, id=ID_linksBiomedMSTools)
         self.Bind(wx.EVT_MENU, self.onLibraryLink, id=ID_linksUniMod)
-        self.Bind(wx.EVT_MENU, self.onLibraryLink, id=ID_linksDeltaMass)
         self.Bind(wx.EVT_MENU, self.onLibraryLink, id=ID_linksUniProt)
         self.Bind(wx.EVT_MENU, self.onLibraryLink, id=ID_linksExpasy)
         self.Bind(wx.EVT_MENU, self.onLibraryLink, id=ID_linksEMBLEBI)
@@ -1602,24 +1596,6 @@ class mainFrame(wx.Frame):
         dlg = dlgError(self, exception)
         dlg.ShowModal()
         dlg.Destroy()
-
-    # ----
-
-    def onServerCommand(self, command):
-        """Process command from TCP server."""
-
-        # strip command
-        command = command.strip()
-
-        # close app
-        if command.lower() in ["exit", "quit"]:
-            wx.CallAfter(self.Close)
-            return
-
-        # open document
-        if command and command not in ["mmass.exe", "mmass.py"]:
-            wx.CallAfter(self.onDocumentOpen, None, command)
-            return
 
     # ----
 

@@ -142,6 +142,10 @@ mmass spectrum.mzML spectrum2.msd bruker_dataset/
 mmass --help
 ```
 
+If mMass is already running, the documents open in its window, which comes to the
+front, as they do when a file is double-clicked; `mmass --new-instance` starts a
+separate mMass instead.
+
 Two commands work without the GUI: `mmass convert` converts documents (and
 draws spectra as images), and `mmass process` runs processing steps such as
 baseline correction, smoothing and peak picking on many files at once:

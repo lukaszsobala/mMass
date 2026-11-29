@@ -1,5 +1,5 @@
 # load main config and libs
-from gui import config
+from gui import config  # reads the settings before wx starts
 
 # Opt into per-monitor DPI awareness before wx initialises, otherwise Windows
 # bitmap-stretches the whole UI on HiDPI displays (blurry text and icons).
@@ -11,8 +11,6 @@ display_scale.enable_high_dpi_awareness()
 import os
 import sys
 import threading
-import socket
-import socketserver
 import faulthandler
 import wx
 
@@ -160,6 +158,9 @@ class mMass(wx.App):
         # set some special wx params
         mwx.appInit()
 
+        # save changed settings together, on the GUI thread
+        config.deferSaving(lambda delay, function: wx.CallAfter(wx.CallLater, delay, function))
+
         # init frame
         self.frame = mainFrame(None, -1, "mMass")
 
@@ -209,6 +210,30 @@ class mMass(wx.App):
 
     # ----
 
+    def openFromOtherLaunch(self, documents, session):
+        """Open what a later launch of mMass asked for, and come forward.
+
+        Called from the instance server's thread.
+        """
+
+        wx.CallAfter(self._openFromOtherLaunch, documents, session)
+
+    def _openFromOtherLaunch(self, documents, session):
+        frame = self.frame
+        if not frame:
+            return
+        if frame.IsIconized():
+            frame.Iconize(False)
+        frame.Raise()
+        # Wayland and Windows may refuse the focus; then at least flash
+        frame.RequestUserAttention()
+
+        paths = ([session] if session else []) + list(documents)
+        if paths:
+            frame.onDocumentDropped(paths=paths)
+
+    # ----
+
     def MacReopenApp(self):
         """Called when the doc icon is clicked."""
 
@@ -220,100 +245,21 @@ class mMass(wx.App):
     # ----
 
 
-class TCPServer(socketserver.ThreadingMixIn, socketserver.TCPServer):
-    """TCP communication server."""
+def run(options, server=None):
+    """Start the GUI and open the documents given as cli.StartupOptions.
 
-    def __init__(self, server_address, RequestHandlerClass):
-        self.allow_reuse_address = True
-        self.stopped = False
-        self.app: mainFrame | None = None
-        socketserver.TCPServer.__init__(
-            self, server_address, RequestHandlerClass, False
-        )
+    server is the instance.Server later launches of mMass hand their files
+    to (see mmass_app.instance), or None.
+    """
 
-    # ----
-
-    def serve_forever(self, poll_interval=0.5):
-        while not self.stopped:
-            self.handle_request()
-
-    # ----
-
-    def force_stop(self):
-        self.server_close()
-        self.stopped = True
-
-    # ----
-
-
-class TCPServerHandler(socketserver.BaseRequestHandler):
-    """TCP communication server handler."""
-
-    def handle(self):
-        server = self.server
-        if not isinstance(server, TCPServer):
-            return
-
-        # get command
-        command = self.request.recv(1024).decode("utf-8", errors="ignore")
-        self.request.sendall(b"Command received...\n")
-
-        if server.app is None:
-            return
-
-        # raise main app frame
-        server.app.Raise()
-
-        # open path
-        server.app.onServerCommand(command)
-
-    # ----
-
-
-def run(options):
-    """Start the GUI and open the documents given as cli.StartupOptions."""
-
-    server = None
     _filter_benign_gtk_warnings()
     _setup_faulthandler()
 
-    # use server
-    if False:  # TODO: fix this, having worked out what the server is for
-
-        # init server params
-        HOST = socket.gethostname()
-        PORT = config.main["serverPort"]
-
-        # get command
-        command = ""
-        if len(sys.argv) > 1:
-            command = sys.argv[-1]
-
-        # try to connect to existing server
-        try:
-            sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-            print(f"host: {HOST}")
-            print(f"port: {PORT}")
-            sock.connect((HOST, PORT))
-            sock.sendall(command)
-            sock.close()
-            sys.exit()
-
-        # init new app and server
-        except socket.error:
-
-            server = TCPServer((HOST, PORT), TCPServerHandler)
-            server.server_bind()
-            server.server_activate()
-            server_thread = threading.Thread(target=server.serve_forever)
-            server_thread.setDaemon(True)
-            server_thread.start()
-
-            app = mMass(options)
-            server.app = app.frame
-            app.MainLoop()
-
-    # skip server
-    else:
-        app = mMass(options)
+    app = mMass(options)
+    if server is not None:
+        server.attach(app.openFromOtherLaunch)
+    try:
         app.MainLoop()
+    finally:
+        if server is not None:
+            server.close()

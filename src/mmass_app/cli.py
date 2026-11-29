@@ -154,6 +154,8 @@ class StartupOptions:
 
     documents: list[str] = field(default_factory=list)
     session: str | None = None
+    # start a separate mMass instead of handing the files to a running one
+    newInstance: bool = False
 
 
 @dataclass
@@ -260,6 +262,12 @@ def make_parser():
         help="documents or a session to open at startup",
     )
     parser.add_argument(
+        "--new-instance",
+        action="store_true",
+        help="start a separate mMass; otherwise the FILEs open in the mMass "
+        "already running, which comes to the front",
+    )
+    parser.add_argument(
         "--version", action="version", version=f"%(prog)s {get_version()}"
     )
     return parser
@@ -332,7 +340,9 @@ def parse_args(argv=None):
         if not item.startswith("-psn_"):
             warn(f"ignoring unknown option {item}")
 
-    return collect_paths(args.paths)
+    options = collect_paths(args.paths)
+    options.newInstance = args.new_instance
+    return options
 
 
 # VALUES
