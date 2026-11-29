@@ -21,6 +21,7 @@ import os.path
 from copy import deepcopy
 
 # load objects
+from . import compressed
 from . import obj_peak
 from . import obj_peaklist
 from . import obj_scan
@@ -111,7 +112,7 @@ class parseMGF:
 
         # open document
         try:
-            with open(self.path, "r", encoding="utf-8", errors="ignore") as document:
+            with compressed.openText(self.path) as document:
                 rawData = document.readlines()
         except IOError:
             return False

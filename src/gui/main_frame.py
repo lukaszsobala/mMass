@@ -2270,7 +2270,8 @@ class mainFrame(wx.Frame):
             # a session opens like a document (see openPaths)
             wildcard = (
                 "All supported formats|fid;*.msd;*.mzData;*.mzdata*;*.mzXML;*.mzxml;"
-                "*.mzML;*.mzml;*.xml;*.XML;*.mgf;*.MGF;*.txt;*.xy;*.asc;*"
+                "*.mzML;*.mzml;*.xml;*.XML;*.mgf;*.MGF;*.txt;*.xy;*.asc;"
+                "*.mzML.gz;*.mzXML.gz;*.mzData.gz;*.mgf.gz;*"
                 + session.SESSION_EXTENSION
                 + "|"
                 + session.SESSION_WILDCARD

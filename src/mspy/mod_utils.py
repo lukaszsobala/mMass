@@ -21,6 +21,7 @@ import os.path
 # load stopper
 
 # load parsers
+from . import compressed
 from .parser_xy import parseXY
 from .parser_mzxml import parseMZXML
 from .parser_mzdata import parseMZDATA
@@ -40,7 +41,9 @@ def load(path, scanID=None, dataType="continuous"):
 
     # get filename and extension
     dirName, fileName = os.path.split(path)
-    baseName, extension = os.path.splitext(fileName)
+    baseName, extension = compressed.splitName(fileName)
+    if compressed.isGzipName(fileName) and extension not in compressed.GZIP_FORMATS:
+        extension = ""  # not read from gzip files
     fileName = fileName.lower()
     baseName = baseName.lower()
     extension = extension.lower()

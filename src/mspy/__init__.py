@@ -53,6 +53,7 @@ from .parser_mzxml import parseMZXML
 from .parser_mzdata import parseMZDATA
 from .parser_mzml import parseMZML
 from .parser_mgf import parseMGF
+from . import compressed  # gzip compressed data files (run.mzML.gz)
 from .parser_fasta import parseFASTA
 from .parser_bruker import (
     parseBruker,
