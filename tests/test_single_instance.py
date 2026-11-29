@@ -128,6 +128,42 @@ def test_the_address_does_not_depend_on_where_mmass_starts(tmp_path, monkeypatch
     assert instance.address() == first
 
 
+def _defaultFolder(tmp_path, monkeypatch):
+    """Point the user's default config folder into tmp_path; return it."""
+
+    if sys.platform == "win32":
+        monkeypatch.setenv("APPDATA", str(tmp_path))
+        return tmp_path / "mMass"
+    if sys.platform == "darwin":
+        monkeypatch.setenv("HOME", str(tmp_path))
+        return tmp_path / "Library" / "Application Support" / "mMass"
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
+    return tmp_path / "mmass"
+
+
+def test_the_default_folder_named_explicitly_is_the_same_instance(tmp_path, monkeypatch):
+    default = _defaultFolder(tmp_path, monkeypatch)
+    default.mkdir(parents=True)
+    monkeypatch.delenv("MMASS_CONFIG_DIR", raising=False)
+    unset = instance.address()
+
+    monkeypatch.setenv("MMASS_CONFIG_DIR", str(default))
+
+    assert instance.address() == unset
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="symbolic links")
+def test_a_linked_config_folder_is_the_same_instance(tmp_path, monkeypatch):
+    (tmp_path / "config").mkdir()
+    (tmp_path / "link").symlink_to(tmp_path / "config")
+    monkeypatch.setenv("MMASS_CONFIG_DIR", str(tmp_path / "config"))
+    real = instance.address()
+
+    monkeypatch.setenv("MMASS_CONFIG_DIR", str(tmp_path / "link"))
+
+    assert instance.address() == real
+
+
 @pytest.mark.parametrize(
     "request_bytes",
     [b"not json", b"[]", b'{"documents": 1}', b'"text"', b"\xff\xfe"],
@@ -157,6 +193,28 @@ def test_a_socket_left_by_a_crash_is_replaced(own_address):
     stale.close()  # the file stays, nobody listens
 
     assert isinstance(_claim(_options(), own_address), instance.Server)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Unix sockets")
+def test_simultaneous_launches_after_a_crash_make_one_listener(own_address):
+    path, _ = instance.address()
+    os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
+    stale = socket.socket(socket.AF_UNIX)
+    stale.bind(path)
+    stale.close()
+    results = []
+
+    def launch(name):
+        results.append(_claim(_options("/data/%s.mzML" % name), own_address))
+
+    threads = [threading.Thread(target=launch, args=(str(n),)) for n in range(6)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(30)
+
+    assert len([r for r in results if isinstance(r, instance.Server)]) == 1
+    assert results.count(instance.FORWARDED) == 5
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="Unix permissions")

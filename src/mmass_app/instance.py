@@ -47,14 +47,37 @@ def _user():
         return str(os.getuid()) if hasattr(os, "getuid") else "user"
 
 
+def _defaultConfigFolder():
+    """The config folder gui.config uses without MMASS_CONFIG_DIR.
+
+    gui.config itself is not imported here: importing it starts reading (and
+    may rewrite) the settings of the mMass that is running.
+    """
+
+    if sys.platform == "win32":
+        return os.path.join(os.environ.get("APPDATA") or os.path.expanduser("~"), "mMass")
+    if sys.platform == "darwin":
+        return os.path.expanduser("~/Library/Application Support/mMass")
+    xdg = os.environ.get("XDG_CONFIG_HOME")
+    if not xdg or not os.path.isabs(xdg):
+        xdg = os.path.expanduser("~/.config")
+    return os.path.join(xdg, "mmass")
+
+
+def _configFolder():
+    """The config folder in effect, spelled the same however it was given."""
+
+    override = os.environ.get("MMASS_CONFIG_DIR")
+    folder = os.path.expanduser(override) if override else _defaultConfigFolder()
+    return os.path.normcase(os.path.realpath(folder))
+
+
 def address():
     """(address, family) the running mMass of this user listens at."""
 
-    # the config folder mMass uses: MMASS_CONFIG_DIR (expanded as gui.config
-    # does), or the user's default one, the same from wherever mMass starts
-    override = os.environ.get("MMASS_CONFIG_DIR")
-    folder = os.path.abspath(os.path.expanduser(override)) if override else "default"
-    key = "%s\0%s" % (_user(), folder)
+    # one instance per config folder, whether it is named by MMASS_CONFIG_DIR
+    # or is the default one, and wherever mMass is started from
+    key = "%s\0%s" % (_user(), _configFolder())
     tag = hashlib.sha256(key.encode("utf-8")).hexdigest()[:12]
 
     if sys.platform == "win32":
@@ -222,19 +245,35 @@ def _listen():
         if not _inUse(exc):
             raise
 
-    # a socket left behind by an mMass that crashed answers nobody
-    if family == "AF_UNIX" and os.path.exists(path):
-        try:
-            Client(path, family=family).close()
-        except ConnectionRefusedError:
+    # a socket left behind by an mMass that crashed answers nobody; replace
+    # it under a lock, or two launches at once could each remove the other's
+    # new socket and both listen
+    if family == "AF_UNIX":
+        import fcntl
+
+        with open(path + ".lock", "a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            if not os.path.exists(path):
+                return _bindOrNone(path, family)
             try:
-                os.unlink(path)
-                return Listener(path, family=family)
+                Client(path, family=family).close()
+            except ConnectionRefusedError:
+                try:
+                    os.unlink(path)
+                except OSError:
+                    return None
+                return _bindOrNone(path, family)
             except OSError:
                 return None
-        except OSError:
-            return None
+    # someone listens: the caller hands the files over
     return None
+
+
+def _bindOrNone(path, family):
+    try:
+        return Listener(path, family=family)
+    except OSError:
+        return None
 
 
 # claim(): a running mMass took the launch's files
