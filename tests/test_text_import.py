@@ -1,4 +1,4 @@
-"""Reading spectra from text (files and clipboard) and from MGF.
+"""Reading spectra from text files and from MGF.
 
 Text exports come from spreadsheets, R, instrument software and other mass
 spectrometry programs, each with its own header, separator, decimal mark and

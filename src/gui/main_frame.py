@@ -87,7 +87,6 @@ from .dlg_error import dlgError
 from .dlg_missing_documents import dlgMissingDocuments
 from .dlg_select_scans import dlgSelectScans
 from .dlg_select_sequences import dlgSelectSequences
-from .dlg_clipboard_editor import dlgClipboardEditor
 
 # MAIN FRAME
 # ----------
@@ -392,11 +391,6 @@ class mainFrame(wx.Frame):
         # file
         document = wx.Menu()
         document.Append(ID_documentNew, "New" + HK_documentNew, "")
-        document.Append(
-            ID_documentNewFromClipboard,
-            "New from Clipboard" + HK_documentNewFromClipboard,
-            "",
-        )
         document.Append(ID_documentOpen, "Open..." + HK_documentOpen, "")
         document.Append(
             ID_documentOpenBruker,
@@ -435,9 +429,6 @@ class mainFrame(wx.Frame):
         document.Append(ID_quit, "Quit" + HK_quit, "Quit mMass")
 
         self.Bind(wx.EVT_MENU, self.onDocumentNew, id=ID_documentNew)
-        self.Bind(
-            wx.EVT_MENU, self.onDocumentNewFromClipboard, id=ID_documentNewFromClipboard
-        )
         self.Bind(wx.EVT_MENU, self.onDocumentOpen, id=ID_documentOpen)
         self.Bind(wx.EVT_MENU, self.onDocumentOpenBruker, id=ID_documentOpenBruker)
         self.Bind(wx.EVT_MENU, self.onDocumentClose, id=ID_documentClose)
@@ -2204,37 +2195,6 @@ class mainFrame(wx.Frame):
 
         # update gui
         self.onDocumentLoaded(select)
-
-    # ----
-
-    def onDocumentNewFromClipboard(self, evt=None):
-        """Make new document from clipboard data."""
-
-        # get data from clipboard
-        success = False
-        data = wx.TextDataObject()
-        if wx.TheClipboard.Open():
-            success = wx.TheClipboard.GetData(data)
-            wx.TheClipboard.Close()
-        if not success:
-            wx.Bell()
-            return
-
-        # get raw data
-        rawData = data.GetText()
-        if not rawData:
-            wx.Bell()
-            return
-
-        # parse clipboard data
-        while not self.importDocumentFromClipboard(rawData, dataType="profile"):
-            dlg = dlgClipboardEditor(self, rawData, self.tmpParserError)
-            if dlg.ShowModal() == wx.ID_OK:
-                rawData = dlg.data
-                dlg.Destroy()
-            else:
-                dlg.Destroy()
-                return
 
     # ----
 
@@ -5820,40 +5780,6 @@ class mainFrame(wx.Frame):
 
     # ----
 
-    def importDocumentFromClipboard(self, rawData, dataType="profile"):
-        """Parse data and make new document.
-
-        Returns whether a document was made; if not, self.tmpParserError says
-        why.
-        """
-
-        before = len(self.documents)
-        self.tmpParserError = None
-
-        # init processing gauge
-        gauge = mwx.gaugePanel(self, "Reading data...")
-        gauge.show()
-
-        # load document
-        process = threading.Thread(
-            target=self.runDocumentXYParser,
-            kwargs={"rawData": rawData, "dataType": dataType},
-        )
-        process.start()
-        while process.is_alive():
-            gauge.pulse()
-
-        # append document
-        if before < len(self.documents):
-            self.onDocumentLoaded(select=True)
-            gauge.close()
-            return True
-        else:
-            gauge.close()
-            return False
-
-    # ----
-
     def runDocumentParser(self, path, docType, scan=None):
         """Load spectrum document."""
 
@@ -5879,40 +5805,6 @@ class mainFrame(wx.Frame):
                     window=processingSteps.baselineWindow(config.processing),
                     offset=processingSteps.MEASUREMENT_BASELINE_OFFSET,
                 )
-
-    # ----
-
-    def runDocumentXYParser(self, rawData, dataType="profile"):
-        """Parse XY data and make new document."""
-
-        # the same reading as a text file (header, separators, decimal commas)
-        try:
-            data = mspy.parseXYText(rawData)
-        except mspy.XYFormatError as exc:
-            self.tmpParserError = str(exc)
-            return
-
-        # finalize data
-        if dataType == "peaklist":
-            spectrum = mspy.scan(peaklist=data)
-        else:
-            spectrum = mspy.scan(profile=data)
-
-        # add new document
-        document = doc.document()
-        document.title = "Clipboard Data"
-        document.format = "mSD"
-        document.path = ""
-        document.dirty = True
-        document.spectrum = spectrum
-        document.colour = self.getFreeColour()
-        self.documents.append(document)
-
-        # precalculate baseline
-        document.spectrum.baseline(
-            window=processingSteps.baselineWindow(config.processing),
-            offset=processingSteps.MEASUREMENT_BASELINE_OFFSET,
-        )
 
     # ----
 

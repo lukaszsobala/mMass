@@ -25,7 +25,6 @@ ID_about = wx.ID_ABOUT
 HK_quit = "\tCtrl+Q"
 # file
 ID_documentNew = wx.NewId()
-ID_documentNewFromClipboard = wx.NewId()
 ID_documentDuplicate = wx.NewId()
 ID_documentOpen = wx.NewId()
 ID_documentOpenBruker = wx.NewId()
@@ -83,7 +82,6 @@ ID_sessionOpen = wx.NewId()
 ID_sessionSave = wx.NewId()
 
 HK_documentNew = "\tCtrl+N"
-HK_documentNewFromClipboard = "\tShift+Ctrl+N"
 HK_documentOpen = "\tCtrl+O"
 HK_documentClose = "\tCtrl+W"
 HK_documentCloseAll = "\tShift+Ctrl+W"
