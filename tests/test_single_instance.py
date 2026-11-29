@@ -117,7 +117,22 @@ def test_separate_config_folders_are_separate_instances(tmp_path, monkeypatch):
     assert instance.address() != first
 
 
-def test_a_malformed_request_is_ignored(own_address):
+def test_the_address_does_not_depend_on_where_mmass_starts(tmp_path, monkeypatch):
+    monkeypatch.delenv("MMASS_CONFIG_DIR", raising=False)
+    (tmp_path / "a").mkdir()
+    (tmp_path / "b").mkdir()
+    monkeypatch.chdir(tmp_path / "a")
+    first = instance.address()
+    monkeypatch.chdir(tmp_path / "b")
+
+    assert instance.address() == first
+
+
+@pytest.mark.parametrize(
+    "request_bytes",
+    [b"not json", b"[]", b'{"documents": 1}', b'"text"', b"\xff\xfe"],
+)
+def test_a_malformed_request_is_ignored(own_address, request_bytes):
     server = _serve(own_address)
     received = []
     server.attach(lambda documents, session: received.append(documents))
@@ -126,7 +141,7 @@ def test_a_malformed_request_is_ignored(own_address):
     from multiprocessing.connection import Client
 
     connection = Client(path, family=family)
-    connection.send_bytes(b"not json")
+    connection.send_bytes(request_bytes)
     connection.close()
 
     assert instance.forward(_options("/data/a.mzML"))
@@ -198,3 +213,26 @@ def test_a_new_instance_does_not_listen(monkeypatch):
     app.main(["--new-instance"])
 
     assert started and started[0][1] is None
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Unix permissions")
+def test_paths_are_never_sent_through_a_folder_others_can_enter(own_address):
+    # another user made the folder and listens at the address
+    path, family = instance.address()
+    folder = os.path.dirname(path)
+    os.makedirs(folder)
+    os.chmod(folder, 0o755)
+
+    from multiprocessing.connection import Listener
+
+    listener = Listener(path, family=family)
+    try:
+        received = []
+        thread = threading.Thread(target=lambda: received.append(listener.accept()), daemon=True)
+        thread.start()
+
+        assert instance.forward(_options("/secret/a.mzML")) is False
+        thread.join(0.5)
+        assert received == []
+    finally:
+        listener.close()

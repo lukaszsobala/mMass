@@ -23,6 +23,7 @@ import getpass
 import hashlib
 import json
 import os
+import stat
 import sys
 import tempfile
 import threading
@@ -49,7 +50,11 @@ def _user():
 def address():
     """(address, family) the running mMass of this user listens at."""
 
-    key = "%s\0%s" % (_user(), os.path.abspath(os.environ.get("MMASS_CONFIG_DIR", "")))
+    # the config folder mMass uses: MMASS_CONFIG_DIR (expanded as gui.config
+    # does), or the user's default one, the same from wherever mMass starts
+    override = os.environ.get("MMASS_CONFIG_DIR")
+    folder = os.path.abspath(os.path.expanduser(override)) if override else "default"
+    key = "%s\0%s" % (_user(), folder)
     tag = hashlib.sha256(key.encode("utf-8")).hexdigest()[:12]
 
     if sys.platform == "win32":
@@ -64,6 +69,16 @@ def address():
     return os.path.join(folder, "%s.sock" % tag), "AF_UNIX"
 
 
+def _checkPrivate(folder):
+    """Refuse a socket folder another user made or could enter."""
+
+    info = os.lstat(folder)
+    if not stat.S_ISDIR(info.st_mode):  # a link is refused too (lstat)
+        raise OSError("%s is not a folder" % folder)
+    if hasattr(os, "getuid") and (info.st_uid != os.getuid() or info.st_mode & 0o077):
+        raise OSError("%s is not private" % folder)
+
+
 def _privateFolder(path):
     """Make the socket's folder, refusing one another user could enter."""
 
@@ -72,11 +87,7 @@ def _privateFolder(path):
         os.mkdir(folder, 0o700)
     except FileExistsError:
         pass
-    info = os.lstat(folder)
-    if not os.path.isdir(folder) or os.path.islink(folder):
-        raise OSError("%s is not a folder" % folder)
-    if hasattr(os, "getuid") and (info.st_uid != os.getuid() or info.st_mode & 0o077):
-        raise OSError("%s is not private" % folder)
+    _checkPrivate(folder)
 
 
 def _request(options):
@@ -89,6 +100,14 @@ def forward(options):
     """Hand the launch's files to a running mMass. Whether one took them."""
 
     path, family = address()
+
+    # never send paths to a socket someone else could have put there
+    if family == "AF_UNIX":
+        try:
+            _checkPrivate(os.path.dirname(path))
+        except OSError:
+            return False
+
     try:
         connection = Client(path, family=family)
     except (OSError, EOFError):
@@ -156,8 +175,8 @@ class Server:
                 continue
             try:
                 self._receive(connection)
-            except (OSError, EOFError, ValueError):
-                pass
+            except Exception:
+                pass  # one bad request must not stop the listener
             finally:
                 connection.close()
 
@@ -165,7 +184,9 @@ class Server:
         if not connection.poll(5.0):
             return
         data = json.loads(connection.recv_bytes(MAX_REQUEST).decode("utf-8"))
-        documents = [str(path) for path in data.get("documents") or [] if isinstance(path, str)]
+        if not isinstance(data, dict) or not isinstance(data.get("documents", []), list):
+            return
+        documents = [path for path in data.get("documents", []) if isinstance(path, str)]
         session = data.get("session")
         session = session if isinstance(session, str) else None
 
