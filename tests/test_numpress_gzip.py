@@ -2,24 +2,21 @@
 
 The numpress strings below were written by the reference implementation
 (MSNumpress.cpp, through pyOpenMS 3.6.0's MSNumpressCoder), each with what it
-decodes them to; mMass must decode them to exactly the same values.
+decodes them to; mMass must decode them to exactly the same values. These
+tests need only mspy; opening gzip files through gui.doc and the command line
+is in test_gzip_documents.py.
 """
 
 import base64
 import gzip
 import os
 import shutil
-import sys
 
 import numpy
 import pytest
 
 import mspy
 from mspy import numpress
-
-sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
-from gui import doc  # noqa: E402
-from mmass_app import cli, convert  # noqa: E402
 
 # (values, numpress kind, zlib after, base64, decoded by the reference)
 REFERENCE = [
@@ -204,26 +201,6 @@ def _gzip(path, target=None):
     return target
 
 
-@pytest.mark.parametrize("writer, extension, docType", [
-    (mspy.writeMZML, ".mzML", "mzML"),
-    (mspy.writeMZXML, ".mzXML", "mzXML"),
-])
-def test_a_gzip_spectrum_reads_as_the_plain_one(tmp_path, writer, extension, docType):
-    plain = str(tmp_path / ("plain" + extension))
-    packed = str(tmp_path / ("run" + extension))
-    writer(_scan(), {"title": ""}).write(plain)
-    writer(_scan(), {"title": ""}).write(packed)
-    packed = _gzip(packed)
-
-    assert doc.documentType(packed) == docType
-    document = doc.readDocument(packed, docType)
-    assert document is not None
-    assert document.title == "run"
-    numpy.testing.assert_array_equal(
-        document.spectrum.profile, _parsed(doc.readDocument(plain, docType)).spectrum.profile
-    )
-
-
 def test_a_gzip_run_lists_its_scans(tmp_path):
     run = []
     for index in range(3):
@@ -247,22 +224,26 @@ def test_a_gzip_run_lists_its_scans(tmp_path):
         assert isinstance(packedScan, mspy.scan) and isinstance(plainScan, mspy.scan)
         numpy.testing.assert_array_equal(packedScan.profile, plainScan.profile)
 
+def test_a_gzip_mzxml_reads_as_the_plain_one(tmp_path):
+    plain = str(tmp_path / "plain.mzXML")
+    packed = str(tmp_path / "run.mzXML")
+    mspy.writeMZXML(_scan(), {"title": ""}).write(plain)
+    mspy.writeMZXML(_scan(), {"title": ""}).write(packed)
+    packed = _gzip(packed)
+
+    packedScan = mspy.parseMZXML(packed).scan()
+    plainScan = mspy.parseMZXML(plain).scan()
+    assert isinstance(packedScan, mspy.scan) and isinstance(plainScan, mspy.scan)
+    numpy.testing.assert_array_equal(packedScan.profile, plainScan.profile)
+
 
 def test_a_gzip_mgf(tmp_path):
     path = tmp_path / "spectra.mgf.gz"
     with gzip.open(path, "wt") as f:
         f.write("BEGIN IONS\nTITLE=a\n150.0 10.0\nEND IONS\nBEGIN IONS\nTITLE=b\n250.0 20.0\nEND IONS\n")
 
-    assert doc.documentType(str(path)) == "MGF"
     scanlist = mspy.parseMGF(str(path)).scanlist()
     assert scanlist and [meta["title"] for meta in scanlist.values()] == ["a", "b"]
-
-
-def test_a_gzip_xml_is_sniffed(tmp_path):
-    path = str(tmp_path / "export.xml")
-    mspy.writeMZML(_scan(), {"title": ""}).write(path)
-
-    assert doc.documentType(_gzip(path)) == "mzML"
 
 
 def test_a_gzip_file_without_the_extension_reads(tmp_path):
@@ -274,36 +255,14 @@ def test_a_gzip_file_without_the_extension_reads(tmp_path):
     assert mspy.parseMZML(path).scan() is not False
 
 
-@pytest.mark.parametrize("name", ["peaks.msd.gz", "spectrum.txt.gz", "archive.gz"])
-def test_other_gzip_files_are_not_claimed(tmp_path, name):
-    path = tmp_path / name
-    with gzip.GzipFile(path, "wb") as f:
-        f.write(b"100 200\n")
-
-    assert doc.documentType(str(path)) is False
-
-
-def test_convert_names_outputs_without_gz(tmp_path):
-    path = str(tmp_path / "run.mzML")
-    mspy.writeMZML(_scan(), {"title": ""}).write(path)
-    path = _gzip(path)
-
-    status = convert.run(cli.parse_convert_args([path, "-f", "msd", "-d", str(tmp_path / "out")]))
-
-    assert status == 0
-    assert os.listdir(tmp_path / "out") == ["run.msd"]
-
-
-def test_a_gzip_file_is_not_rewritten_in_place(tmp_path, capsys):
-    path = tmp_path / "spectra.mgf.gz"
-    with gzip.open(path, "wt") as f:
-        f.write("BEGIN IONS\n150.0 10.0\nEND IONS\n")
-    before = path.read_bytes()
-
-    status = convert.run(
-        cli.parse_convert_args([str(path), "--in-place", "--math", "normalize"], command=cli.PROCESS_COMMAND)
-    )
-
-    assert status == 1
-    assert "does not write them" in capsys.readouterr().err
-    assert path.read_bytes() == before
+@pytest.mark.parametrize(
+    "name, expected",
+    [
+        ("run.mzML.gz", ("run", ".mzml")),
+        ("run.mzML", ("run", ".mzml")),
+        ("run.v2.MGF.GZ", ("run.v2", ".mgf")),
+        ("archive.gz", ("archive", "")),
+    ],
+)
+def test_compressed_names(name, expected):
+    assert mspy.compressed.splitName(name) == expected
