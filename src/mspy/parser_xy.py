@@ -48,10 +48,13 @@ def decodeText(raw):
     if raw.startswith((codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE)):
         return raw.decode("utf-16", errors="replace")
 
-    # UTF-16 without a BOM: every other byte of ASCII text is zero
+    # UTF-16 without a BOM: every other byte of ASCII text is zero, the
+    # second of each pair in little-endian order, the first in big-endian
     head = raw[:200]
     if head and head.count(0) * 3 > len(head):
-        encoding = "utf-16-le" if head[1:2] == b"\x00" else "utf-16-be"
+        evenZeros = head[0::2].count(0)
+        oddZeros = head[1::2].count(0)
+        encoding = "utf-16-be" if evenZeros > oddZeros else "utf-16-le"
         return raw.decode(encoding, errors="replace")
 
     try:
@@ -88,12 +91,19 @@ def _point(line, separator, decimalComma=(False, True)):
     if len(parts) < 2:
         return None
 
-    for comma in decimalComma if separator != "," else (False,):
-        mz = _number(parts[0], comma)
-        intensity = _number(parts[1], comma)
-        if mz is not None and intensity is not None:
-            return [mz, intensity], comma
-    return None
+    # each column on its own: "100,5;200.0" holds both marks
+    point = []
+    usedComma = False
+    for part in parts[:2]:
+        for comma in decimalComma if separator != "," else (False,):
+            value = _number(part, comma)
+            if value is not None:
+                point.append(value)
+                usedComma = usedComma or comma
+                break
+        else:
+            return None
+    return point, usedComma
 
 
 def parseXYText(text):

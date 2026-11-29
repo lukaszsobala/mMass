@@ -119,8 +119,10 @@ class parseMGF:
 
         headerPattern = re.compile("^([A-Za-z_]+)=(.*)")
         pointPattern = re.compile(r"[ \t]+")
+        numberPattern = re.compile(r"[-+]?(\d+\.?\d*|\.\d+)([eE][-+]?\d+)?")
         currentID = None  # the ion block being read; None between blocks
         loose = None  # data points outside any ion block, as one spectrum
+        looseTitle = None  # a TITLE outside the blocks names only that one
         defaults = {}  # parameters before the first block apply to every block
 
         def newScan():
@@ -163,11 +165,10 @@ class parseMGF:
                 except ValueError:
                     pass
             elif name == "RTINSECONDS":
-                # a single time or a range ("12.5-14.0"): take the start
-                try:
-                    target["retentionTime"] = float(value.strip().split("-")[0])
-                except ValueError:
-                    pass
+                # a single time ("1e-05" too) or a range ("12.5-14.0"): the start
+                start = numberPattern.match(value.strip())
+                if start:
+                    target["retentionTime"] = float(start.group(0))
 
         # parse each line
         for line in rawData:
@@ -192,7 +193,9 @@ class parseMGF:
                 name = parts.group(1).upper()
                 if currentID is None:
                     readParameter(name, parts.group(2), defaults)
-                    defaults.pop("title", None)
+                    looseTitle = defaults.pop("title", looseTitle)
+                    if loose is not None:
+                        readParameter(name, parts.group(2), scans[loose])
                 else:
                     readParameter(name, parts.group(2), scans[currentID])
                 continue
@@ -212,6 +215,8 @@ class parseMGF:
                 if loose is None:
                     loose = newScan()
                     scans[loose].update(defaults)
+                    if looseTitle is not None:
+                        scans[loose]["title"] = looseTitle
                 scanID = loose
             else:
                 scanID = currentID
