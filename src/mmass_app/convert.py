@@ -492,6 +492,7 @@ def read(path, docType, options, settings=None):
     written as it is.
     """
 
+    import mspy
     from gui import doc
 
     kind = options.kind
@@ -500,7 +501,10 @@ def read(path, docType, options, settings=None):
 
     # documents holding one spectrum, or an LC-MS run saved as msd
     if docType in ("mSD", "XY"):
-        document = doc.readDocument(path, docType)
+        try:
+            document = doc.readDocument(path, docType)
+        except mspy.XYFormatError as exc:
+            raise ConversionError(str(exc)) from None
         if document is None:
             raise unreadable
 
@@ -845,6 +849,8 @@ def mgf(document):
             abs(spectrum.precursorCharge),
             "-" if spectrum.precursorCharge < 0 else "+",
         )
+    if spectrum.retentionTime is not None:
+        buff += "RTINSECONDS=%g\n" % spectrum.retentionTime
     for peak in spectrum.peaklist:
         buff += "%f %f\n" % (peak.mz, peak.intensity)
     buff += "END IONS\n"

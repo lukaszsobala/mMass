@@ -55,18 +55,17 @@ def load(path, scanID=None, dataType="continuous"):
         docType = "mzML"
     elif extension == ".mgf":
         docType = "MGF"
-    elif extension in (".xy", ".txt", ".asc"):
+    elif extension in (".xy", ".txt", ".asc", ".csv", ".tsv"):
         docType = "XY"
     elif extension == ".xml":
-        doc = open(path, "r")
-        data = doc.read(500)
+        with open(path, "r", encoding="utf-8", errors="replace") as doc:
+            data = doc.read(500)
         if "<mzData" in data:
             docType = "mzData"
         elif "<mzXML" in data:
             docType = "mzXML"
         elif "<mzML" in data:
             docType = "mzML"
-        doc.close()
 
     # check document type
     if not docType:
