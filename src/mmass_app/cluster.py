@@ -140,7 +140,7 @@ def read_input(path, scanArg=None, problems=None):
                 if scanID is not None
                 else "the document cannot be read"
             )
-        title = document.title or os.path.splitext(os.path.basename(path))[0]
+        title = document.title or mspy.compressed.splitName(os.path.basename(path))[0]
         # the reader names the scan itself, except scan 0 and Bruker data
         if (
             scanID is not None

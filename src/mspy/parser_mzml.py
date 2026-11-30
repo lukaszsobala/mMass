@@ -20,7 +20,6 @@ import xml.sax
 from xml.sax.handler import ContentHandler
 import xml.dom.minidom
 import base64
-import zlib
 import struct
 import re
 import os.path
@@ -28,6 +27,8 @@ import numpy
 from copy import deepcopy
 
 # load objects
+from . import compressed
+from . import numpress
 from . import obj_peak
 from . import obj_peaklist
 from . import obj_scan
@@ -69,7 +70,7 @@ class parseMZML:
 
         # parse document
         try:
-            with open(self.path, "rb") as document:
+            with compressed.openData(self.path) as document:
                 parser.parse(document)
             self._scans = handler.data
         except xml.sax.SAXException:
@@ -108,7 +109,7 @@ class parseMZML:
 
         # parse document
         try:
-            with open(self.path, "rb") as document:
+            with compressed.openData(self.path) as document:
                 parser.parse(document)
         except stopParsing:
             self._info = handler.data
@@ -133,7 +134,7 @@ class parseMZML:
 
         # parse document
         try:
-            with open(self.path, "rb") as document:
+            with compressed.openData(self.path) as document:
                 parser.parse(document)
             self._scanlist = handler.data
         except xml.sax.SAXException:
@@ -156,7 +157,7 @@ class parseMZML:
             parser = xml.sax.make_parser()
             parser.setContentHandler(handler)
             try:
-                with open(self.path, "rb") as document:
+                with compressed.openData(self.path) as document:
                     parser.parse(document)
                 data = handler.data
             except stopParsing:
@@ -264,11 +265,15 @@ class parseMZML:
     # ----
 
     def _decodeArray(self, encoded, compression, precision):
-        """Decode a single base64/zlib little-endian binary array."""
+        """Decode a single base64 binary array: plain or zlib compressed
+        little-endian floats, or MS-Numpress (see numpress.addCompression).
 
-        raw = base64.b64decode(encoded)
-        if compression == "zlib":
-            raw = zlib.decompress(raw)
+        Raises ValueError for a compression mMass cannot decode.
+        """
+
+        raw = numpress.decompress(base64.b64decode(encoded), compression)
+        if not isinstance(raw, bytes):
+            return raw
 
         fmt = "d" if precision == 64 else "f"
         size = struct.calcsize("<" + fmt)
@@ -625,11 +630,11 @@ class scanHandler(ContentHandler):
             elif paramName == "32-bit float":
                 self.tmpPrecision = 32
 
-            # compression
-            elif paramName == "zlib compression":
-                self.tmpCompression = "zlib"
-            elif paramName == "no compression":
-                self.tmpCompression = None
+            # compression (zlib, MS-Numpress or both)
+            elif numpress.compressionTerm(paramName, attrs.get("accession", "")) is not None:
+                self.tmpCompression = numpress.addCompression(
+                    self.tmpCompression, paramName, attrs.get("accession", "")
+                )
 
             # array type
             elif paramName == "m/z array":
@@ -885,11 +890,11 @@ class runHandler(ContentHandler):
             elif paramName == "32-bit float":
                 self.tmpPrecision = 32
 
-            # compression
-            elif paramName == "zlib compression":
-                self.tmpCompression = "zlib"
-            elif paramName == "no compression":
-                self.tmpCompression = None
+            # compression (zlib, MS-Numpress or both)
+            elif numpress.compressionTerm(paramName, attrs.get("accession", "")) is not None:
+                self.tmpCompression = numpress.addCompression(
+                    self.tmpCompression, paramName, attrs.get("accession", "")
+                )
 
             # array type
             elif paramName == "m/z array":
