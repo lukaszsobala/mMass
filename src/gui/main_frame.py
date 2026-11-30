@@ -236,12 +236,10 @@ class mainFrame(wx.Frame):
         self.makeMenubar()
         self.SetMenuBar(self.menubar)
 
-        # Restore the global Ctrl+Shift+A ("Convert All to Envelopes") shortcut.
-        # It used to be supplied by a Processing-menu accelerator that has since
-        # been removed, so register it as a frame accelerator instead -- this
-        # keeps it firing regardless of which panel has focus (the peak-list
-        # popup handler only covers the case where the list itself is focused).
-        # Ctrl+Alt+Shift+A does the same in every open document.
+        # Ctrl+Shift+A ("Convert All to Envelopes", in every open document with
+        # Alt) has no menu item: the router below runs it. A native accelerator
+        # for it would also catch AltGr+Shift+A, a capital letter in Polish,
+        # typed into a text field on Windows (where AltGr is Ctrl+Alt).
         self.Bind(
             wx.EVT_MENU,
             self.onConvertAllToEnvelopes,
@@ -251,22 +249,6 @@ class mainFrame(wx.Frame):
             wx.EVT_MENU,
             self.onConvertAllToEnvelopesInAllDocuments,
             id=ID_processingConvertAllToEnvelopesAllDocuments,
-        )
-        self.SetAcceleratorTable(
-            wx.AcceleratorTable(
-                [
-                    wx.AcceleratorEntry(
-                        wx.ACCEL_CTRL | wx.ACCEL_SHIFT,
-                        ord("A"),
-                        ID_processingConvertAllToEnvelopes,
-                    ),
-                    wx.AcceleratorEntry(
-                        wx.ACCEL_CTRL | wx.ACCEL_ALT | wx.ACCEL_SHIFT,
-                        ord("A"),
-                        ID_processingConvertAllToEnvelopesAllDocuments,
-                    ),
-                ]
-            )
         )
 
         # every shortcut of the main window, first, from wherever the focus
@@ -1907,10 +1889,9 @@ class mainFrame(wx.Frame):
         """Give the spectrum canvas the keyboard focus when nothing in the
         window has it.
 
-        After a document is opened nothing does, and the frame's accelerators
-        (Ctrl+Shift+A, Convert All to Envelopes) are only looked up for a key
-        that reaches a focused window -- so the shortcut did nothing until the
-        user first clicked somewhere. A control the user is in keeps the focus,
+        After a document is opened nothing does, and a key reaches no window
+        then -- so Ctrl+Shift+A (Convert All to Envelopes, which has no menu
+        item) did nothing until the user first clicked somewhere. A control the user is in keeps the focus,
         in a tool window too (the Mass Calculator opens a document and stays).
         """
 
@@ -3961,8 +3942,8 @@ class mainFrame(wx.Frame):
     def onConvertAllToEnvelopes(self, evt=None):
         """Convert every labelled peak/envelope to envelopes (works from anywhere).
 
-        Wired to a frame accelerator (Shift+Ctrl+A) so it fires regardless of
-        which panel has focus, not only when the peak list is focused.
+        Run by Shift+Ctrl+A (gui.shortcuts) wherever the focus is, not only
+        when the peak list is focused.
         """
 
         if not self.documents:
@@ -3975,7 +3956,7 @@ class mainFrame(wx.Frame):
     def onConvertAllToEnvelopesInAllDocuments(self, evt=None):
         """"Convert All to Envelopes" in every open document.
 
-        Wired to a frame accelerator (Shift+Alt+Ctrl+A) as well.
+        Run by Shift+Alt+Ctrl+A (gui.shortcuts) as well.
         """
 
         if not self.documents:

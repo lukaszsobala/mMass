@@ -42,7 +42,13 @@ def menuShortcuts(menubar):
 def keyOf(evt):
     """(modifiers, key code) of a key event, or None for a key no shortcut uses."""
 
-    modifiers = evt.GetModifiers() & MODIFIERS
+    # no shortcut uses Meta (the Windows key), so Ctrl+Meta+O is not Ctrl+O;
+    # GTK reports Meta with Alt where the Alt key also carries Meta (X11)
+    modifiers = evt.GetModifiers()
+    if modifiers & wx.MOD_META and not modifiers & wx.MOD_ALT:
+        return None
+
+    modifiers &= MODIFIERS
     key = evt.GetKeyCode()
     if (
         not modifiers & (wx.MOD_CONTROL | wx.MOD_ALT | wx.MOD_RAW_CONTROL)

@@ -25,10 +25,9 @@ ID_CONVERT = wx.NewIdRef()
 
 @pytest.fixture
 def wx_app():
-    if (
-        not (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY"))
-        and os.name != "nt"
-    ):
+    # only GTK needs a display server; Windows and macOS always have a desktop
+    no_display = not (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY"))
+    if wx.Platform == "__WXGTK__" and no_display:
         pytest.skip("no display for a wx.App")
     return wx.App.Get() or wx.App(False)
 
@@ -71,12 +70,13 @@ def main(wx_app):
         window.Destroy()
 
 
-def _key(window, key, ctrl=False, shift=False, alt=False):
+def _key(window, key, ctrl=False, shift=False, alt=False, meta=False):
     evt = wx.KeyEvent(wx.wxEVT_CHAR_HOOK)
     evt.SetKeyCode(key)
     evt.SetControlDown(ctrl)
     evt.SetShiftDown(shift)
     evt.SetAltDown(alt)
+    evt.SetMetaDown(meta)
     evt.SetEventObject(window)
     return evt
 
@@ -107,6 +107,24 @@ def test_typing_is_never_a_shortcut(main):
     assert shortcuts.keyOf(_key(canvas, ord("A"))) is None
     assert shortcuts.keyOf(_key(canvas, ord("A"), shift=True)) is None
     assert shortcuts.keyOf(_key(canvas, wx.WXK_PAGEUP)) is None
+
+
+def test_a_key_with_meta_is_not_its_shortcut_without(main):
+    # Ctrl+Windows+O is not Ctrl+O
+    frame, canvas, router, run = main
+
+    evt = _press(router, canvas, ord("O"), ctrl=True, meta=True)
+
+    assert run == [] and evt.GetSkipped()
+
+
+def test_meta_reported_with_alt_still_matches(main):
+    # GTK on X11 reports Meta along with Alt where the Alt key carries both
+    frame, canvas, router, run = main
+
+    _press(router, canvas, ord("A"), ctrl=True, alt=True, meta=True)
+
+    assert run == [(ID_AUTOSCALE, 0)]
 
 
 def test_a_shortcut_runs_its_command_before_the_focused_control(main):
