@@ -242,8 +242,10 @@ def output_path(path, options):
     if os.path.isdir(normalised) or os.path.basename(normalised).lower() == "fid":
         folder, baseName = bruker_output(normalised)
     else:
+        import mspy
+
         folder, fileName = os.path.split(normalised)
-        baseName = os.path.splitext(fileName)[0]
+        baseName = mspy.compressed.splitName(fileName)[0]
 
     return os.path.join(
         options.outputDir or folder, baseName + cli.output_extension(options.format)
@@ -299,6 +301,13 @@ def check_input(path, docType):
 def in_place_options(path, docType, options):
     """The options writing one input back in its own format."""
 
+    import mspy
+
+    if mspy.compressed.isGzip(path):
+        raise ConversionError(
+            "mMass reads gzip compressed files but does not write them; write "
+            "the results beside it instead, e.g. --output-dir processed"
+        )
     if docType in ("mzML", "mzXML"):
         raise ConversionError(
             f"mMass would rewrite the {docType} file with only the spectra and "
@@ -492,6 +501,7 @@ def read(path, docType, options, settings=None):
     written as it is.
     """
 
+    import mspy
     from gui import doc
 
     kind = options.kind
@@ -500,7 +510,10 @@ def read(path, docType, options, settings=None):
 
     # documents holding one spectrum, or an LC-MS run saved as msd
     if docType in ("mSD", "XY"):
-        document = doc.readDocument(path, docType)
+        try:
+            document = doc.readDocument(path, docType)
+        except mspy.XYFormatError as exc:
+            raise ConversionError(str(exc)) from None
         if document is None:
             raise unreadable
 
@@ -845,6 +858,8 @@ def mgf(document):
             abs(spectrum.precursorCharge),
             "-" if spectrum.precursorCharge < 0 else "+",
         )
+    if spectrum.retentionTime is not None:
+        buff += "RTINSECONDS=%g\n" % spectrum.retentionTime
     for peak in spectrum.peaklist:
         buff += "%f %f\n" % (peak.mz, peak.intensity)
     buff += "END IONS\n"

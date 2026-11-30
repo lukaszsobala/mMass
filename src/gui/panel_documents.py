@@ -873,7 +873,6 @@ class panelDocuments(wx.Panel):
         menu.Append(ID_sequenceNew, "New Sequence...")
         menu.AppendSeparator()
         menu.Append(ID_documentNew, "New Document")
-        menu.Append(ID_documentNewFromClipboard, "New from Clipboard")
         menu.AppendSeparator()
         menu.Append(ID_documentOpen, "Open Document...")
 
@@ -882,11 +881,6 @@ class panelDocuments(wx.Panel):
         # set events
         self.Bind(wx.EVT_MENU, self.parent.onSequenceNew, id=ID_sequenceNew)
         self.Bind(wx.EVT_MENU, self.parent.onDocumentNew, id=ID_documentNew)
-        self.Bind(
-            wx.EVT_MENU,
-            self.parent.onDocumentNewFromClipboard,
-            id=ID_documentNewFromClipboard,
-        )
         self.Bind(wx.EVT_MENU, self.parent.onDocumentOpen, id=ID_documentOpen)
 
         self.PopupMenu(menu)

@@ -2986,9 +2986,15 @@ def documentType(path):
     "session" files, which are opened by their own code paths.
     """
 
-    # get filename and extension
+    # get filename and extension (the one under .gz of a compressed file)
     fileName = os.path.split(path)[1]
-    extension = os.path.splitext(fileName)[1].lower()
+    extension = mspy.compressed.splitName(fileName)[1]
+    if (
+        mspy.compressed.isGzipName(fileName)
+        and extension not in mspy.compressed.GZIP_FORMATS
+        and not os.path.isdir(path)  # a Bruker dataset folder may end in .gz
+    ):
+        return False
     fileName = fileName.lower()
 
     # get document type by filename or extension
@@ -3004,7 +3010,7 @@ def documentType(path):
         return "mzML"
     elif extension == ".mgf":
         return "MGF"
-    elif extension in (".xy", ".txt", ".asc"):
+    elif extension in (".xy", ".txt", ".asc", ".csv", ".tsv"):
         return "XY"
     elif extension in (".fa", ".fsa", ".faa", ".fasta"):
         return "FASTA"
@@ -3018,7 +3024,7 @@ def documentType(path):
 
     # get document type for xml files
     if extension == ".xml":
-        with open(path, "r", errors="replace") as document:
+        with mspy.compressed.openText(path, errors="replace") as document:
             data = document.read(500)
         if "<mzData" in data:
             return "mzData"
@@ -3088,17 +3094,38 @@ def _titleFromPath(path):
     """Make a document title from its file name."""
 
     dirName, fileName = os.path.split(path)
-    baseName = os.path.splitext(fileName)[0]
+    baseName = mspy.compressed.splitName(fileName)[0]
     if baseName.lower() == "analysis":
         return os.path.split(dirName)[1]
     return baseName
 
 
+def readErrorMessage(exc):
+    """Why a document could not be read, in words for the user.
+
+    A malformed text file says which line is wrong; anything else gives the
+    exception's type and message (the traceback goes to the console).
+    """
+
+    if isinstance(exc, mspy.XYFormatError):
+        return str(exc)
+    if isinstance(exc, UnicodeDecodeError):
+        return "the file is not text in a known encoding (%s)" % exc.reason
+    if isinstance(exc, MemoryError):
+        return "not enough memory to read the file"
+    text = str(exc).strip()
+    return "%s: %s" % (type(exc).__name__, text) if text else type(exc).__name__
+
+
+# ----
+
+
 def readDocument(path, docType, scan=None):
     """Read one spectrum document, or the given scan of a multiscan one.
 
-    Returns the document, or None if it cannot be read. Nothing here touches
-    the GUI, so it is safe to call from worker threads.
+    Returns the document, or None if it cannot be read; a malformed text
+    file raises mspy.XYFormatError saying why (see readErrorMessage). Nothing
+    here touches the GUI, so it is safe to call from worker threads.
     """
 
     # get data data

@@ -28,6 +28,7 @@ import numpy
 from copy import deepcopy
 
 # load objects
+from . import compressed
 from . import obj_peak
 from . import obj_peaklist
 from . import obj_scan
@@ -65,7 +66,7 @@ class parseMZXML:
 
         # parse document
         try:
-            with open(self.path, "rb") as document:
+            with compressed.openData(self.path) as document:
                 parser.parse(document)
             self._scans = handler.data
         except xml.sax.SAXException:
@@ -100,7 +101,7 @@ class parseMZXML:
 
         # parse document
         try:
-            with open(self.path, "rb") as document:
+            with compressed.openData(self.path) as document:
                 parser.parse(document)
         except stopParsing:
             self._info = handler.data
@@ -125,7 +126,7 @@ class parseMZXML:
 
         # parse document
         try:
-            with open(self.path, "rb") as document:
+            with compressed.openData(self.path) as document:
                 parser.parse(document)
             self._scanlist = handler.data
         except xml.sax.SAXException:
@@ -148,7 +149,7 @@ class parseMZXML:
             parser = xml.sax.make_parser()
             parser.setContentHandler(handler)
             try:
-                with open(self.path, "rb") as document:
+                with compressed.openData(self.path) as document:
                     parser.parse(document)
                 data = handler.data
             except stopParsing:

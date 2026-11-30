@@ -21,6 +21,7 @@ import os.path
 # load stopper
 
 # load parsers
+from . import compressed
 from .parser_xy import parseXY
 from .parser_mzxml import parseMZXML
 from .parser_mzdata import parseMZDATA
@@ -40,7 +41,9 @@ def load(path, scanID=None, dataType="continuous"):
 
     # get filename and extension
     dirName, fileName = os.path.split(path)
-    baseName, extension = os.path.splitext(fileName)
+    baseName, extension = compressed.splitName(fileName)
+    if compressed.isGzipName(fileName) and extension not in compressed.GZIP_FORMATS:
+        extension = ""  # not read from gzip files
     fileName = fileName.lower()
     baseName = baseName.lower()
     extension = extension.lower()
@@ -55,18 +58,17 @@ def load(path, scanID=None, dataType="continuous"):
         docType = "mzML"
     elif extension == ".mgf":
         docType = "MGF"
-    elif extension in (".xy", ".txt", ".asc"):
+    elif extension in (".xy", ".txt", ".asc", ".csv", ".tsv"):
         docType = "XY"
     elif extension == ".xml":
-        doc = open(path, "r")
-        data = doc.read(500)
+        with compressed.openText(path, errors="replace") as doc:
+            data = doc.read(500)
         if "<mzData" in data:
             docType = "mzData"
         elif "<mzXML" in data:
             docType = "mzXML"
         elif "<mzML" in data:
             docType = "mzML"
-        doc.close()
 
     # check document type
     if not docType:

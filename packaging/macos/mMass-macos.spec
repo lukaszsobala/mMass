@@ -151,7 +151,7 @@ app = BUNDLE(
             # generic text and XML exports, which mMass reads as well
             {
                 "CFBundleTypeName": "Mass Spectrometry Data",
-                "CFBundleTypeExtensions": ["xml", "asc", "txt"],
+                "CFBundleTypeExtensions": ["xml", "asc", "txt", "xy", "csv", "tsv"],
                 "CFBundleTypeRole": "Viewer",
                 "LSHandlerRank": "Alternate",
             },

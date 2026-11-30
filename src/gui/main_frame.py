@@ -87,7 +87,6 @@ from .dlg_error import dlgError
 from .dlg_missing_documents import dlgMissingDocuments
 from .dlg_select_scans import dlgSelectScans
 from .dlg_select_sequences import dlgSelectSequences
-from .dlg_clipboard_editor import dlgClipboardEditor
 
 # MAIN FRAME
 # ----------
@@ -215,6 +214,7 @@ class mainFrame(wx.Frame):
         self.tmpScanlist = None
         self.tmpSequenceList = None
         self.tmpLibrarySaved = None
+        self.tmpParserError = None  # why the last reader thread failed, for the user
 
         # Link menu items advertise their destination URL on hover. A
         # cursor-following tooltip works on X11/Windows/macOS, but native
@@ -389,11 +389,6 @@ class mainFrame(wx.Frame):
         # file
         document = wx.Menu()
         document.Append(ID_documentNew, "New" + HK_documentNew, "")
-        document.Append(
-            ID_documentNewFromClipboard,
-            "New from Clipboard" + HK_documentNewFromClipboard,
-            "",
-        )
         document.Append(ID_documentOpen, "Open..." + HK_documentOpen, "")
         document.Append(
             ID_documentOpenBruker,
@@ -432,9 +427,6 @@ class mainFrame(wx.Frame):
         document.Append(ID_quit, "Quit" + HK_quit, "Quit mMass")
 
         self.Bind(wx.EVT_MENU, self.onDocumentNew, id=ID_documentNew)
-        self.Bind(
-            wx.EVT_MENU, self.onDocumentNewFromClipboard, id=ID_documentNewFromClipboard
-        )
         self.Bind(wx.EVT_MENU, self.onDocumentOpen, id=ID_documentOpen)
         self.Bind(wx.EVT_MENU, self.onDocumentOpenBruker, id=ID_documentOpenBruker)
         self.Bind(wx.EVT_MENU, self.onDocumentClose, id=ID_documentClose)
@@ -2182,37 +2174,6 @@ class mainFrame(wx.Frame):
 
     # ----
 
-    def onDocumentNewFromClipboard(self, evt=None):
-        """Make new document from clipboard data."""
-
-        # get data from clipboard
-        success = False
-        data = wx.TextDataObject()
-        if wx.TheClipboard.Open():
-            success = wx.TheClipboard.GetData(data)
-            wx.TheClipboard.Close()
-        if not success:
-            wx.Bell()
-            return
-
-        # get raw data
-        rawData = data.GetText()
-        if not rawData:
-            wx.Bell()
-            return
-
-        # parse clipboard data
-        while not self.importDocumentFromClipboard(rawData, dataType="profile"):
-            dlg = dlgClipboardEditor(self, rawData)
-            if dlg.ShowModal() == wx.ID_OK:
-                rawData = dlg.data
-                dlg.Destroy()
-            else:
-                dlg.Destroy()
-                return
-
-    # ----
-
     def onDocumentDuplicate(self, evt=None):
         """Duplicate selected document."""
 
@@ -2246,7 +2207,9 @@ class mainFrame(wx.Frame):
             # a session opens like a document (see openPaths)
             wildcard = (
                 "All supported formats|fid;*.msd;*.mzData;*.mzdata*;*.mzXML;*.mzxml;"
-                "*.mzML;*.mzml;*.xml;*.XML;*.mgf;*.MGF;*.txt;*.xy;*.asc;*"
+                "*.mzML;*.mzml;*.xml;*.XML;*.mgf;*.MGF;*.txt;*.xy;*.asc;*.csv;*.tsv;"
+                "*.mzML.gz;*.mzXML.gz;*.mzData.gz;*.mgf.gz;*.xml.gz;"
+                "*.fasta;*.fa;*.fsa;*.faa;*"
                 + session.SESSION_EXTENSION
                 + "|"
                 + session.SESSION_WILDCARD
@@ -5744,6 +5707,7 @@ class mainFrame(wx.Frame):
 
         # open document
         status = True
+        self.tmpParserError = None
         try:
             for i, scan in enumerate(scans):
                 before = len(self.documents)
@@ -5780,49 +5744,29 @@ class mainFrame(wx.Frame):
         if not status:
             wx.Bell()
             self.closeBatchGauge()
+            message = "There were some errors while reading selected document\nor it contains no data."
+            if self.tmpParserError:
+                message += "\n\n" + self.tmpParserError
             dlg = mwx.dlgMessage(
                 self,
                 title="Unable to open the document.",
-                message="There were some errors while reading selected document\nor it contains no data.",
+                message=message,
             )
             dlg.ShowModal()
             dlg.Destroy()
 
     # ----
 
-    def importDocumentFromClipboard(self, rawData, dataType="profile"):
-        """Parse data and make new document."""
-
-        before = len(self.documents)
-
-        # init processing gauge
-        gauge = mwx.gaugePanel(self, "Reading data...")
-        gauge.show()
-
-        # load document
-        process = threading.Thread(
-            target=self.runDocumentXYParser,
-            kwargs={"rawData": rawData, "dataType": dataType},
-        )
-        process.start()
-        while process.is_alive():
-            gauge.pulse()
-
-        # append document
-        if before < len(self.documents):
-            self.onDocumentLoaded(select=True)
-            gauge.close()
-            return True
-        else:
-            gauge.close()
-            return False
-
-    # ----
-
     def runDocumentParser(self, path, docType, scan=None):
         """Load spectrum document."""
 
-        document = doc.readDocument(path, docType, scan)
+        # a worker thread: keep why it failed for the message the GUI shows
+        try:
+            document = doc.readDocument(path, docType, scan)
+        except Exception as exc:
+            traceback.print_exc()
+            self.tmpParserError = doc.readErrorMessage(exc)
+            return
 
         # finalize and append document
         if document:
@@ -5838,56 +5782,6 @@ class mainFrame(wx.Frame):
                     window=processingSteps.baselineWindow(config.processing),
                     offset=processingSteps.MEASUREMENT_BASELINE_OFFSET,
                 )
-
-    # ----
-
-    def runDocumentXYParser(self, rawData, dataType="profile"):
-        """Parse XY data and make new document."""
-
-        pattern = re.compile(r"^([-0-9\.eE+]+)[ \t]*(;|,)?[ \t]*([-0-9\.eE+]*)$")
-
-        # read lines
-        data = []
-        for line in rawData.splitlines():
-            line = line.strip()
-
-            # discard comment lines
-            if not line or line[0] == "#" or line[0:3] == "m/z":
-                continue
-
-            # check pattern
-            parts = pattern.match(line)
-            if parts:
-                try:
-                    mass = float(parts.group(1))
-                    intensity = float(parts.group(3))
-                except ValueError:
-                    return
-                data.append([mass, intensity])
-            else:
-                return
-
-        # finalize data
-        if dataType == "peaklist":
-            spectrum = mspy.scan(peaklist=data)
-        else:
-            spectrum = mspy.scan(profile=data)
-
-        # add new document
-        document = doc.document()
-        document.title = "Clipboard Data"
-        document.format = "mSD"
-        document.path = ""
-        document.dirty = True
-        document.spectrum = spectrum
-        document.colour = self.getFreeColour()
-        self.documents.append(document)
-
-        # precalculate baseline
-        document.spectrum.baseline(
-            window=processingSteps.baselineWindow(config.processing),
-            offset=processingSteps.MEASUREMENT_BASELINE_OFFSET,
-        )
 
     # ----
 

@@ -37,6 +37,7 @@ OUTPUT_FORMATS = {
     "xy": "ASCII",
     "asc": "ASCII",
     "csv": "ASCII",
+    "tsv": "ASCII",
     "mgf": "MGF",
     "png": "image",
     "jpg": "image",

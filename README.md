@@ -167,7 +167,7 @@ mmass convert run.mzML scan.txt --scan 42   # one spectrum of an LC-MS run
 mmass convert --help
 ```
 
-Outputs are msd, mzML, mzXML, text (txt/xy/asc/csv; the profile, or the peak list with
+Outputs are msd, mzML, mzXML, text (txt/xy/asc/csv/tsv; the profile, or the peak list with
 `--peak-list`), MGF (peak list) and images (PNG, JPEG, TIFF, BMP, SVG; light by default, `--dark`
 for a dark background, `--range 400-1500` to show part of the spectrum). A conversion that
 cannot work, such as a session or a FASTA file into a spectrum format, or several spectra into
@@ -230,8 +230,9 @@ on the command line.
 
 Each input is processed on its own and written to its own output, so a file that fails does not stop
 the others. An LC-MS run written whole has every scan processed. Results go to a new file unless
-`--in-place` is given, which rewrites msd, txt/xy/asc and single-spectrum MGF files. Each is replaced
-only once it has been processed and written completely. mzML and mzXML files are never rewritten,
+`--in-place` is given, which rewrites msd, text (txt/xy/asc/csv/tsv) and single-spectrum MGF files.
+Each is replaced only once it has been processed and written completely (a text file is written
+back without its header, with decimal points). mzML and mzXML files are never rewritten,
 since mMass would drop the metadata it does not read. Steps whose results the output cannot
 hold are refused, e.g. `--find-peaks` into a text profile. `--dry-run` reads and processes every
 input and reports what would be written, without writing anything.
