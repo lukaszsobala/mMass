@@ -148,6 +148,34 @@ def test_an_earlier_copy_is_never_replaced(tmp_path):
     assert (tmp_path / (stamp + "-2")).read_bytes() == BROKEN
 
 
+def test_a_copy_that_fails_on_closing_is_removed(tmp_path):
+    # the disk fills up during the last flush
+    (tmp_path / "references.json").write_bytes(BROKEN)
+    earlier = tmp_path / "references.json.unreadable-20261130-120000"
+    earlier.write_bytes(b"earlier copy")
+
+    _start(
+        tmp_path,
+        "import io\n"
+        "class Full(io.FileIO):\n"
+        "    def close(self):\n"
+        "        super().close()\n"
+        "        raise OSError(28, 'No space left on device')\n"
+        "def fake(path, mode='r', *args, **kwargs):\n"
+        "    return Full(path, mode.replace('b', '')) if 'x' in mode "
+        "else open(path, mode, *args, **kwargs)\n"
+        "libs.open = fake\n"
+        "libs.time.strftime = lambda form: '.unreadable-20261130-120000'\n"
+        "assert not libs.saveReferences()",
+    )
+
+    assert sorted(p.name for p in tmp_path.glob("references.json.unreadable-*")) == [
+        earlier.name
+    ]
+    assert earlier.read_bytes() == b"earlier copy"
+    assert (tmp_path / "references.json").read_bytes() == BROKEN
+
+
 def test_no_stderr_does_not_stop_the_start(tmp_path):
     # a windowed Windows build runs with sys.stderr set to None
     (tmp_path / "references.json").write_bytes(BROKEN)

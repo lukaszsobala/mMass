@@ -77,15 +77,21 @@ def _keepCopy(real):
     for number in range(100):
         kept = stamp if not number else "%s-%d" % (stamp, number)
         try:
-            with open(real, "rb") as source, open(kept, "xb") as copy:
-                try:
-                    shutil.copyfileobj(source, copy)
-                except BaseException:
-                    copy.close()
-                    os.remove(kept)
-                    raise
+            copy = open(kept, "xb")
         except FileExistsError:
             continue
+
+        # a copy that fails, also in its last flush on closing, is no copy;
+        # only the file made here is removed
+        try:
+            with copy, open(real, "rb") as source:
+                shutil.copyfileobj(source, copy)
+        except BaseException:
+            try:
+                os.remove(kept)
+            except OSError:
+                pass
+            raise
         try:
             shutil.copystat(real, kept)
         except OSError:
