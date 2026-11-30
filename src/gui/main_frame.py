@@ -1888,6 +1888,26 @@ class mainFrame(wx.Frame):
 
     # ----
 
+    def warnUnreadableLibraries(self):
+        """Tell the user which library files could not be read."""
+
+        if not libs.unreadable:
+            return
+        files = "\n".join(sorted(libs.unreadable))
+        dlg = mwx.dlgMessage(
+            self,
+            title="Some libraries could not be read.",
+            message=(
+                "These files were left as they are, and the default libraries "
+                "are used instead:\n\n%s\n\nSaving changes to one of these "
+                "libraries keeps a copy of the unreadable file beside it." % files
+            ),
+        )
+        dlg.ShowModal()
+        dlg.Destroy()
+
+    # ----
+
     def _focusCanvasIfUnfocused(self):
         """Give the spectrum canvas the keyboard focus when nothing in the
         window has it.

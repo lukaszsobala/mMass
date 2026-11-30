@@ -170,6 +170,9 @@ class mMass(wx.App):
 
         # show frame
         self.SetTopWindow(self.frame)
+
+        # library files left alone because they could not be read
+        wx.CallAfter(self.frame.warnUnreadableLibraries)
         try:
             wx.GetApp().Yield()
         except Exception:
