@@ -1,0 +1,238 @@
+"""Main-window shortcuts work wherever the keyboard focus is (gui.shortcuts).
+
+A small frame with a menu bar stands in for the main window; key events are
+handed to the router as wxEVT_CHAR_HOOK reaches it from the focused window.
+Needs a display for the wx.App and skips without.
+"""
+
+import os
+
+import pytest
+
+shortcuts = pytest.importorskip("gui.shortcuts", reason="GUI stack (wx) not available")
+import wx  # noqa: E402
+
+ID_OPEN = wx.NewIdRef()
+ID_CLOSE = wx.NewIdRef()
+ID_MOVE_UP = wx.NewIdRef()
+ID_LAYOUT = wx.NewIdRef()
+ID_LABELS = wx.NewIdRef()
+ID_AUTOSCALE = wx.NewIdRef()
+ID_RULER = wx.NewIdRef()
+ID_DISABLED = wx.NewIdRef()
+ID_CONVERT = wx.NewIdRef()
+
+
+@pytest.fixture
+def wx_app():
+    if (
+        not (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY"))
+        and os.name != "nt"
+    ):
+        pytest.skip("no display for a wx.App")
+    return wx.App.Get() or wx.App(False)
+
+
+@pytest.fixture
+def main(wx_app):
+    """(frame, its canvas, router, commands run) for a stand-in main window."""
+
+    frame = wx.Frame(None, title="main")
+    document = wx.Menu()
+    document.Append(ID_OPEN, "Open...\tCtrl+O")
+    document.Append(ID_CLOSE, "Close\tCtrl+W")
+    document.Append(ID_MOVE_UP, "Move Spectrum Up\tCtrl+PgUp")
+    document.Append(ID_DISABLED, "Not Now\tCtrl+N")
+    view = wx.Menu()
+    view.Append(ID_LABELS, "Labels\tAlt+Ctrl+L", "", wx.ITEM_CHECK)
+    view.Append(ID_AUTOSCALE, "Autoscale Intensity\tAlt+Ctrl+A")
+    tools = wx.Menu()
+    tools.Append(ID_RULER, "Spectrum Ruler\tShift+Ctrl+H")
+    view.AppendSubMenu(tools, "Tools")
+    window = wx.Menu()
+    window.Append(ID_LAYOUT, "Default\tF5", "", wx.ITEM_RADIO)
+    menubar = wx.MenuBar()
+    menubar.Append(document, "File")
+    menubar.Append(view, "View")
+    menubar.Append(window, "Window")
+    frame.SetMenuBar(menubar)
+    menubar.Enable(ID_DISABLED, False)
+
+    run = []
+    frame.Bind(wx.EVT_MENU, lambda evt: run.append((evt.GetId(), evt.GetInt())))
+    router = shortcuts.ShortcutRouter(
+        frame,
+        extra={(wx.MOD_CONTROL | wx.MOD_SHIFT, ord("A")): ID_CONVERT},
+        mainOnly=(ID_CLOSE,),
+    )
+    canvas = wx.Panel(frame)
+    yield frame, canvas, router, run
+    for window in wx.GetTopLevelWindows():  # pyright: ignore[reportCallIssue]
+        window.Destroy()
+
+
+def _key(window, key, ctrl=False, shift=False, alt=False):
+    evt = wx.KeyEvent(wx.wxEVT_CHAR_HOOK)
+    evt.SetKeyCode(key)
+    evt.SetControlDown(ctrl)
+    evt.SetShiftDown(shift)
+    evt.SetAltDown(alt)
+    evt.SetEventObject(window)
+    return evt
+
+
+def _press(router, window, key, **modifiers):
+    evt = _key(window, key, **modifiers)
+    router.onCharHook(evt)
+    return evt
+
+
+def test_every_menu_shortcut_is_found_also_in_submenus(main):
+    frame, canvas, _, _ = main
+
+    found = {
+        key: item.GetId()
+        for key, item in shortcuts.menuShortcuts(frame.GetMenuBar()).items()
+    }
+
+    assert found[(wx.MOD_CONTROL, ord("O"))] == ID_OPEN
+    assert found[(wx.MOD_CONTROL, wx.WXK_PAGEUP)] == ID_MOVE_UP
+    assert found[(wx.MOD_CONTROL | wx.MOD_SHIFT, ord("H"))] == ID_RULER
+    assert found[(0, wx.WXK_F5)] == ID_LAYOUT
+
+
+def test_typing_is_never_a_shortcut(main):
+    frame, canvas, _, _ = main
+
+    assert shortcuts.keyOf(_key(canvas, ord("A"))) is None
+    assert shortcuts.keyOf(_key(canvas, ord("A"), shift=True)) is None
+    assert shortcuts.keyOf(_key(canvas, wx.WXK_PAGEUP)) is None
+
+
+def test_a_shortcut_runs_its_command_before_the_focused_control(main):
+    # the canvas would take Ctrl+PgUp as "next page"
+    frame, canvas, router, run = main
+
+    evt = _press(router, canvas, wx.WXK_PAGEUP, ctrl=True)
+
+    assert run == [(ID_MOVE_UP, 0)]
+    assert not evt.GetSkipped()
+
+
+def test_other_keys_go_on_to_the_control(main):
+    frame, canvas, router, run = main
+
+    evt = _press(router, canvas, ord("C"), ctrl=True)
+
+    assert run == []
+    assert evt.GetSkipped()
+
+
+def test_a_command_without_a_menu_item(main):
+    frame, canvas, router, run = main
+
+    _press(router, canvas, ord("A"), ctrl=True, shift=True)
+
+    assert run == [(ID_CONVERT, 0)]
+
+
+def test_shortcuts_work_in_a_tool_window(main):
+    # Ctrl+Shift+A right after Ctrl+F, with the Peak Picking window in front
+    frame, canvas, router, run = main
+    tool = wx.Frame(frame, title="Peak Picking")
+    button = wx.Button(tool, label="Apply")
+
+    _press(router, button, ord("A"), ctrl=True, shift=True)
+    _press(router, button, ord("H"), ctrl=True, shift=True)
+
+    assert run == [(ID_CONVERT, 0), (ID_RULER, 0)]
+
+
+def test_a_tool_window_does_not_close_the_document(main):
+    frame, canvas, router, run = main
+    tool = wx.Frame(frame, title="Mass Calculator")
+
+    evt = _press(router, tool, ord("W"), ctrl=True)
+    assert run == [] and evt.GetSkipped()
+
+    _press(router, canvas, ord("W"), ctrl=True)
+    assert run == [(ID_CLOSE, 0)]
+
+
+def test_dialogs_and_other_windows_keep_their_keys(main):
+    frame, canvas, router, run = main
+    dialog = wx.Dialog(frame, title="Preferences")
+    stranger = wx.Frame(None, title="not ours")
+
+    _press(router, dialog, ord("O"), ctrl=True)
+    _press(router, stranger, ord("O"), ctrl=True)
+
+    assert run == []
+
+
+def test_nothing_runs_while_a_modal_window_disables_the_main_one(main):
+    frame, canvas, router, run = main
+    tool = wx.Frame(frame, title="Calibration")
+    frame.Disable()
+
+    _press(router, tool, ord("O"), ctrl=True)
+
+    assert run == []
+
+
+def test_a_disabled_command_does_not_run(main):
+    frame, canvas, router, run = main
+
+    evt = _press(router, canvas, ord("N"), ctrl=True)
+
+    assert run == []
+    assert evt.GetSkipped()
+
+
+def test_altgr_letters_can_be_typed_into_fields_on_windows(main, monkeypatch):
+    # Windows reports AltGr+A (Polish ą) as Ctrl+Alt+A
+    monkeypatch.setattr(shortcuts, "ALTGR_IS_CTRL_ALT", True)
+    frame, canvas, router, run = main
+    field = wx.TextCtrl(frame)
+
+    evt = _press(router, field, ord("A"), ctrl=True, alt=True)
+    assert run == [] and evt.GetSkipped()
+
+    _press(router, canvas, ord("A"), ctrl=True, alt=True)
+    _press(router, field, ord("A"), ctrl=True, shift=True)
+    assert run == [(ID_AUTOSCALE, 0), (ID_CONVERT, 0)]
+
+
+def test_ctrl_alt_shortcuts_work_in_fields_where_altgr_is_its_own_key(
+    main, monkeypatch
+):
+    monkeypatch.setattr(shortcuts, "ALTGR_IS_CTRL_ALT", False)
+    frame, canvas, router, run = main
+    field = wx.TextCtrl(frame)
+
+    _press(router, field, ord("A"), ctrl=True, alt=True)
+
+    assert run == [(ID_AUTOSCALE, 0)]
+
+
+def test_a_check_item_toggles_as_from_the_menu(main):
+    frame, canvas, router, run = main
+    menubar = frame.GetMenuBar()
+
+    _press(router, canvas, ord("L"), ctrl=True, alt=True)
+    assert menubar.IsChecked(ID_LABELS)
+    _press(router, canvas, ord("L"), ctrl=True, alt=True)
+    assert not menubar.IsChecked(ID_LABELS)
+
+    assert run == [(ID_LABELS, 1), (ID_LABELS, 0)]
+
+
+def test_a_closed_main_window_takes_no_keys(main):
+    frame, canvas, router, run = main
+    tool = wx.Frame(None, title="left over")
+    frame.Destroy()
+    wx.GetApp().ProcessPendingEvents()
+
+    evt = _press(router, tool, ord("O"), ctrl=True)
+
+    assert run == [] and evt.GetSkipped()

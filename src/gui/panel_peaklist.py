@@ -882,19 +882,21 @@ class panelPeaklist(wx.Panel):
         # get key
         key = evt.GetKeyCode()
 
-        # select all -- plain Ctrl+A only. Ctrl+SHIFT+A must NOT be swallowed here:
-        # it is "Convert All to Envelopes", a global accelerator on the main frame
-        # (frame accelerator table). This branch consumes the event (no evt.Skip()),
-        # so without the Shift guard Ctrl+Shift+A selected-all whenever the list had
-        # focus and the accelerator never fired -- the "only selects all" bug.
-        if key == 65 and evt.CmdDown() and not evt.ShiftDown():
+        # only plain Ctrl+A and Ctrl+C: with Shift or Alt they are shortcuts of
+        # the main window (Ctrl+Shift+A Convert All to Envelopes, Ctrl+Alt+A
+        # Autoscale, Ctrl+Shift+C Compare Peak Lists), which these branches
+        # would swallow (no evt.Skip())
+        plain = evt.CmdDown() and not evt.ShiftDown() and not evt.AltDown()
+
+        # select all
+        if key == 65 and plain:
             for x in range(self.peakList.GetItemCount()):
                 self.peakList.SetItemState(
                     x, wx.LIST_STATE_SELECTED, wx.LIST_STATE_SELECTED
                 )
 
         # copy
-        elif key == 67 and evt.CmdDown():
+        elif key == 67 and plain:
             self.copyToClipboard()
 
         # delete

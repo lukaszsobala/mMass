@@ -1,0 +1,151 @@
+"""Main-window shortcuts that work wherever the keyboard focus is.
+
+On GTK the focused control gets a key before the menu bar does: the spectrum
+canvas takes Ctrl+PgUp as "next page", the document tree Ctrl+F as "search",
+the peak list Ctrl+Shift+C as "copy", an input method Ctrl+Shift+U. And a tool
+window (Peak Picking, Mass Calculator, ...) is a window of its own, so no
+shortcut of the main window works in it: Ctrl+Shift+A right after Ctrl+F did
+nothing until the main window was clicked.
+
+The router sees every key first (wxEVT_CHAR_HOOK reaches the application from
+any window) and runs the main window's command for it, from the main window
+and from the tool windows it owns, as wxMSW and macOS menu bars do.
+"""
+
+import wx
+
+# the modifiers a shortcut is made of (Cmd and Ctrl are separate on macOS)
+MODIFIERS = wx.MOD_ALT | wx.MOD_CONTROL | wx.MOD_SHIFT | wx.MOD_RAW_CONTROL
+
+FUNCTION_KEYS = range(wx.WXK_F1, wx.WXK_F24 + 1)
+
+# Windows reports AltGr as Ctrl+Alt (GTK and macOS have a key of its own)
+ALTGR_IS_CTRL_ALT = wx.Platform == "__WXMSW__"
+
+
+def menuShortcuts(menubar):
+    """{(modifiers, key code): menu item} of every item with a shortcut."""
+
+    shortcuts = {}
+    menus = [menu for menu, _ in menubar.GetMenus()]
+    while menus:
+        for item in menus.pop().GetMenuItems():
+            if item.GetSubMenu():
+                menus.append(item.GetSubMenu())
+                continue
+            accel = item.GetAccel()
+            if accel is not None and accel.GetKeyCode():
+                shortcuts[(accel.GetFlags() & MODIFIERS, accel.GetKeyCode())] = item
+    return shortcuts
+
+
+def keyOf(evt):
+    """(modifiers, key code) of a key event, or None for a key no shortcut uses."""
+
+    modifiers = evt.GetModifiers() & MODIFIERS
+    key = evt.GetKeyCode()
+    if (
+        not modifiers & (wx.MOD_CONTROL | wx.MOD_ALT | wx.MOD_RAW_CONTROL)
+        and key not in FUNCTION_KEYS
+    ):
+        return None
+    return (modifiers, key)
+
+
+def _isTextField(window):
+    """Whether window is a field the user types text into."""
+
+    if isinstance(window, (wx.SpinCtrl, wx.SpinCtrlDouble)):
+        return True
+    return isinstance(window, wx.TextEntry) and window.IsEditable()
+
+
+class ShortcutRouter:
+    """Run the main window's shortcuts from wherever the focus is.
+
+    extra maps (modifiers, key code) to the ids of commands that have no menu
+    item; mainOnly are the ids that only the main window's own keys run
+    (Ctrl+W in a tool window would otherwise close the document behind it).
+    """
+
+    def __init__(self, frame, extra=None, mainOnly=()):
+        self.frame = frame
+        self.extra = dict(extra or {})
+        self.mainOnly = set(mainOnly)
+        self.app = wx.GetApp()
+        self.app.Bind(wx.EVT_CHAR_HOOK, self.onCharHook)
+        frame.Bind(wx.EVT_WINDOW_DESTROY, self.onFrameDestroy)
+
+    # ----
+
+    def onFrameDestroy(self, evt):
+        """Stop routing keys to a closed main window."""
+
+        evt.Skip()
+        if evt.GetEventObject() is self.frame:
+            self.app.Unbind(wx.EVT_CHAR_HOOK, handler=self.onCharHook)
+
+    # ----
+
+    def onCharHook(self, evt):
+        """Run the command of a shortcut, or let the key go on."""
+
+        command = self.commandFor(evt)
+        if command is None:
+            evt.Skip()
+            return
+        self.run(*command)
+
+    # ----
+
+    def commandFor(self, evt):
+        """(id, menu item or None) the key runs, or None to leave it alone."""
+
+        frame = self.frame
+        key = keyOf(evt)
+        window = evt.GetEventObject()
+        if key is None or not frame or not isinstance(window, wx.Window):
+            return None
+
+        # the main window and the tool windows it owns; not dialogs, and
+        # nothing while a modal window has the main window disabled
+        owner = wx.GetTopLevelParent(window)
+        if owner is not frame and (
+            isinstance(owner, wx.Dialog) or owner.GetParent() is not frame
+        ):
+            return None
+        if not frame.IsEnabled():
+            return None
+
+        # AltGr is Ctrl+Alt on Windows: it types letters such as Polish ą
+        if (
+            ALTGR_IS_CTRL_ALT
+            and _isTextField(window)
+            and key[0] & wx.MOD_ALT
+            and key[0] & wx.MOD_CONTROL
+        ):
+            return None
+
+        if key in self.extra:
+            command, item = self.extra[key], None
+        else:
+            item = menuShortcuts(frame.GetMenuBar()).get(key)
+            if item is None or not item.IsEnabled():
+                return None
+            command = item.GetId()
+
+        if owner is not frame and command in self.mainOnly:
+            return None
+        return command, item
+
+    # ----
+
+    def run(self, command, item=None):
+        """Send the command as the menu would."""
+
+        event = wx.CommandEvent(wx.wxEVT_MENU, command)
+        event.SetEventObject(self.frame)
+        if item is not None and item.IsCheckable():
+            item.Check(item.GetKind() == wx.ITEM_RADIO or not item.IsChecked())
+            event.SetInt(int(item.IsChecked()))
+        self.frame.GetEventHandler().ProcessEvent(event)

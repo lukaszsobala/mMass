@@ -48,6 +48,7 @@ from . import doc
 from . import session
 from . import differences
 from . import processing as processingSteps
+from . import shortcuts
 
 from .panel_about import panelAbout
 from .panel_calibration import panelCalibration
@@ -267,6 +268,25 @@ class mainFrame(wx.Frame):
                 ]
             )
         )
+
+        # every shortcut of the main window, first, from wherever the focus
+        # is: its own controls and the tool windows (see gui.shortcuts)
+        self.shortcutRouter = shortcuts.ShortcutRouter(
+            self,
+            extra={
+                (wx.MOD_CONTROL | wx.MOD_SHIFT, ord("A")): ID_processingConvertAllToEnvelopes,
+                (
+                    wx.MOD_CONTROL | wx.MOD_ALT | wx.MOD_SHIFT,
+                    ord("A"),
+                ): ID_processingConvertAllToEnvelopesAllDocuments,
+            },
+            mainOnly=(ID_documentClose, ID_documentCloseAll),
+        )
+
+        # keys reach no window while nothing in it has the focus, as after the
+        # focused button is disabled or hidden: menu shortcuts still work then,
+        # but the Ctrl+Shift+A above (no menu item) did nothing until a click
+        self.Bind(wx.EVT_IDLE, self.onIdleFocus)
 
         # status bar: also where the URL fallback is shown on Wayland
         if not self._menuTipEnabled and self._STATUS_BAR_FALLBACK:
@@ -1871,6 +1891,15 @@ class mainFrame(wx.Frame):
         # have settled, e.g. a file dialog closing)
         if docData is not None:
             wx.CallAfter(self._focusCanvasIfUnfocused)
+
+    # ----
+
+    def onIdleFocus(self, evt):
+        """Give the canvas the focus when nothing in the window has it."""
+
+        evt.Skip()
+        if self.IsActive():
+            self._focusCanvasIfUnfocused()
 
     # ----
 
