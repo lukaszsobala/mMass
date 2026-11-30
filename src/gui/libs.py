@@ -52,19 +52,57 @@ def keepUnreadable(path):
     if name is None:
         return True
 
-    kept = real + time.strftime(".unreadable-%Y%m%d-%H%M%S")
     try:
-        shutil.copy2(real, kept)
+        kept = _keepCopy(real)
     except OSError as exc:
-        sys.stderr.write(
+        _say(
             "mMass: not saving the %s library: could not keep a copy of the "
             "unreadable %s (%s)\n" % (name, real, exc)
         )
         return False
 
     del unreadable[real]
-    sys.stderr.write("mMass: the unreadable %s was kept as %s\n" % (real, kept))
+    _say("mMass: the unreadable %s was kept as %s\n" % (real, kept))
     return True
+
+
+def _keepCopy(real):
+    """Copy real to a new <real>.unreadable-<time> file; give its path.
+
+    An existing copy is never replaced (another mMass sharing the file may
+    have kept one in the same second): the next free name is taken.
+    """
+
+    stamp = real + time.strftime(".unreadable-%Y%m%d-%H%M%S")
+    for number in range(100):
+        kept = stamp if not number else "%s-%d" % (stamp, number)
+        try:
+            with open(real, "rb") as source, open(kept, "xb") as copy:
+                try:
+                    shutil.copyfileobj(source, copy)
+                except BaseException:
+                    copy.close()
+                    os.remove(kept)
+                    raise
+        except FileExistsError:
+            continue
+        try:
+            shutil.copystat(real, kept)
+        except OSError:
+            pass
+        return kept
+    raise FileExistsError("no free name for a copy of %s" % real)
+
+
+def _say(message):
+    """Write message to stderr, if there is one (a windowed Windows build has
+    none)."""
+
+    if sys.stderr is not None:
+        try:
+            sys.stderr.write(message)
+        except Exception:
+            pass
 
 
 mspy.blocks.writeGuard = keepUnreadable
@@ -93,7 +131,7 @@ def _loadLibrary(name, load, save, defaults=None):
         return
 
     unreadable[os.path.realpath(path)] = name
-    sys.stderr.write(
+    _say(
         "mMass: could not read the %s library %s (%s); it is left as it is and "
         "the defaults are used.\n" % (name, path, error)
     )

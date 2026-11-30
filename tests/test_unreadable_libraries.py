@@ -35,16 +35,22 @@ BROKEN = b"{ not json"
 ZEROS = b"\0" * 4096
 
 
-def _start(configDir, code=""):
-    """Load the libraries as mMass does on start, then run code; give its output."""
+def _start(configDir, code="", before=""):
+    """Load the libraries as mMass does on start, then run code; give its output.
+
+    before runs ahead of loading the libraries.
+    """
 
     script = (
         "import json, sys\n"
         "sys.path.insert(0, %r)\n"
+        "out = sys.stdout\n"
+        "%s\n"
         "import mspy\n"
         "from gui import config, libs\n"
         "%s\n"
-        "print(json.dumps(sorted(libs.unreadable.values())))\n" % (SRC, code)
+        "print(json.dumps(sorted(libs.unreadable.values())), file=out)\n"
+        % (SRC, before, code)
     )
     env = dict(os.environ, MMASS_CONFIG_DIR=str(configDir))
     done = subprocess.run(
@@ -121,6 +127,38 @@ def test_only_the_first_save_keeps_a_copy(tmp_path):
 
     _start(tmp_path, "libs.saveReferences(); libs.saveReferences()")
 
+    assert len(list(tmp_path.glob("references.json.unreadable-*"))) == 1
+
+
+def test_an_earlier_copy_is_never_replaced(tmp_path):
+    # another mMass sharing the file kept a copy in the same second
+    (tmp_path / "references.json").write_bytes(BROKEN)
+    stamp = "references.json.unreadable-20261130-120000"
+    (tmp_path / stamp).write_bytes(b"earlier copy")
+    (tmp_path / (stamp + "-1")).write_bytes(b"another earlier copy")
+
+    _start(
+        tmp_path,
+        "libs.time.strftime = lambda form: '.unreadable-20261130-120000'\n"
+        "assert libs.saveReferences()",
+    )
+
+    assert (tmp_path / stamp).read_bytes() == b"earlier copy"
+    assert (tmp_path / (stamp + "-1")).read_bytes() == b"another earlier copy"
+    assert (tmp_path / (stamp + "-2")).read_bytes() == BROKEN
+
+
+def test_no_stderr_does_not_stop_the_start(tmp_path):
+    # a windowed Windows build runs with sys.stderr set to None
+    (tmp_path / "references.json").write_bytes(BROKEN)
+
+    unreadable, _ = _start(
+        tmp_path,
+        "assert libs.saveReferences()",
+        before="sys.stderr = None",
+    )
+
+    assert unreadable == []
     assert len(list(tmp_path.glob("references.json.unreadable-*"))) == 1
 
 
