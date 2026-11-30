@@ -3010,7 +3010,7 @@ def documentType(path):
         return "mzML"
     elif extension == ".mgf":
         return "MGF"
-    elif extension in (".xy", ".txt", ".asc"):
+    elif extension in (".xy", ".txt", ".asc", ".csv", ".tsv"):
         return "XY"
     elif extension in (".fa", ".fsa", ".faa", ".fasta"):
         return "FASTA"
@@ -3100,11 +3100,32 @@ def _titleFromPath(path):
     return baseName
 
 
+def readErrorMessage(exc):
+    """Why a document could not be read, in words for the user.
+
+    A malformed text file says which line is wrong; anything else gives the
+    exception's type and message (the traceback goes to the console).
+    """
+
+    if isinstance(exc, mspy.XYFormatError):
+        return str(exc)
+    if isinstance(exc, UnicodeDecodeError):
+        return "the file is not text in a known encoding (%s)" % exc.reason
+    if isinstance(exc, MemoryError):
+        return "not enough memory to read the file"
+    text = str(exc).strip()
+    return "%s: %s" % (type(exc).__name__, text) if text else type(exc).__name__
+
+
+# ----
+
+
 def readDocument(path, docType, scan=None):
     """Read one spectrum document, or the given scan of a multiscan one.
 
-    Returns the document, or None if it cannot be read. Nothing here touches
-    the GUI, so it is safe to call from worker threads.
+    Returns the document, or None if it cannot be read; a malformed text
+    file raises mspy.XYFormatError saying why (see readErrorMessage). Nothing
+    here touches the GUI, so it is safe to call from worker threads.
     """
 
     # get data data

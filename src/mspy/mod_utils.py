@@ -58,7 +58,7 @@ def load(path, scanID=None, dataType="continuous"):
         docType = "mzML"
     elif extension == ".mgf":
         docType = "MGF"
-    elif extension in (".xy", ".txt", ".asc"):
+    elif extension in (".xy", ".txt", ".asc", ".csv", ".tsv"):
         docType = "XY"
     elif extension == ".xml":
         with compressed.openText(path, errors="replace") as doc:

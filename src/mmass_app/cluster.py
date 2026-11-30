@@ -88,7 +88,10 @@ def read_input(path, scanArg=None, problems=None):
     unreadable = InputError("the document is damaged or contains no data")
 
     if docType in ("mSD", "XY"):
-        document = doc.readDocument(path, docType)
+        try:
+            document = doc.readDocument(path, docType)
+        except mspy.XYFormatError as exc:
+            raise InputError(str(exc)) from None
         if document is None:
             raise unreadable
         if document.islcms():

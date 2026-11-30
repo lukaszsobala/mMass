@@ -107,7 +107,8 @@ class parseMGF:
         """Parse data."""
 
         # clear buffers
-        self._scans = {}
+        scans: dict = {}
+        self._scans = scans
         self._scanlist = None
 
         # open document
@@ -117,9 +118,58 @@ class parseMGF:
         except IOError:
             return False
 
-        headerPattern = re.compile("^([A-Z]+)=(.+)")
+        headerPattern = re.compile("^([A-Za-z_]+)=(.*)")
         pointPattern = re.compile(r"[ \t]+")
-        currentID = None
+        numberPattern = re.compile(r"[-+]?(\d+\.?\d*|\.\d+)([eE][-+]?\d+)?")
+        currentID = None  # the ion block being read; None between blocks
+        loose = None  # data points outside any ion block, as one spectrum
+        looseTitle = None  # a TITLE outside the blocks names only that one
+        defaults = {}  # parameters before the first block apply to every block
+
+        def newScan():
+            scanID = len(scans)
+            scans[scanID] = {
+                "title": "",
+                "scanNumber": scanID,
+                "parentScanNumber": None,
+                "msLevel": None,
+                "pointsCount": 0,
+                "polarity": None,
+                "retentionTime": None,
+                "lowMZ": None,
+                "highMZ": None,
+                "basePeakMZ": None,
+                "basePeakIntensity": None,
+                "totIonCurrent": None,
+                "precursorMZ": None,
+                "precursorIntensity": None,
+                "precursorCharge": None,
+                "spectrumType": "unknown",
+                "data": [],
+            }
+            return scanID
+
+        def readParameter(name, value, target):
+            if name == "TITLE":
+                target["title"] = value.strip()
+            elif name == "PEPMASS":
+                try:
+                    target["precursorMZ"] = float(pointPattern.split(value.strip())[0])
+                except ValueError:
+                    pass
+            elif name == "CHARGE":
+                charge = value.strip()
+                if charge and charge[-1] in ("+", "-"):
+                    charge = charge[-1] + charge[:-1]
+                try:
+                    target["precursorCharge"] = int(charge)
+                except ValueError:
+                    pass
+            elif name == "RTINSECONDS":
+                # a single time ("1e-05" too) or a range ("12.5-14.0"): the start
+                start = numberPattern.match(value.strip())
+                if start:
+                    target["retentionTime"] = float(start.group(0))
 
         # parse each line
         for line in rawData:
@@ -129,72 +179,50 @@ class parseMGF:
             if not line or line[0] in ("#", ";", "!", "/"):
                 continue
 
-            # append default scan
-            if currentID is None or line == "BEGIN IONS":
-                currentID = len(self._scans)
-                scan = {
-                    "title": "",
-                    "scanNumber": currentID,
-                    "parentScanNumber": None,
-                    "msLevel": None,
-                    "pointsCount": 0,
-                    "polarity": None,
-                    "retentionTime": None,
-                    "lowMZ": None,
-                    "highMZ": None,
-                    "basePeakMZ": None,
-                    "basePeakIntensity": None,
-                    "totIonCurrent": None,
-                    "precursorMZ": None,
-                    "precursorIntensity": None,
-                    "precursorCharge": None,
-                    "spectrumType": "unknown",
-                    "data": [],
-                }
-                self._scans[currentID] = scan
-
-            # scan ended, use default scan
+            # ion blocks
+            if line == "BEGIN IONS":
+                currentID = newScan()
+                scans[currentID].update(defaults)
+                continue
             if line == "END IONS":
-                currentID = 0
+                currentID = None
                 continue
 
-            # get header data
+            # get header data: of the block, or for every block when outside
             parts = headerPattern.match(line)
             if parts:
-                if parts.group(1) == "TITLE":
-                    self._scans[currentID]["title"] = parts.group(2).strip()
-                elif parts.group(1) == "PEPMASS":
-                    try:
-                        self._scans[currentID]["precursorMZ"] = float(
-                            pointPattern.split(parts.group(2))[0]
-                        )
-                    except Exception:
-                        pass
-                elif parts.group(1) == "CHARGE":
-                    charge = parts.group(2).strip()
-                    if charge[-1] in ("+", "-"):
-                        charge = charge[-1] + charge[:-1]
-                    try:
-                        self._scans[currentID]["precursorCharge"] = int(charge)
-                    except Exception:
-                        pass
+                name = parts.group(1).upper()
+                if currentID is None:
+                    readParameter(name, parts.group(2), defaults)
+                    looseTitle = defaults.pop("title", looseTitle)
+                    if loose is not None:
+                        readParameter(name, parts.group(2), scans[loose])
+                else:
+                    readParameter(name, parts.group(2), scans[currentID])
                 continue
 
             # append datapoint
             parts = pointPattern.split(line)
-            if parts:
-                point = [0, 100.0]
-                try:
-                    point[0] = float(parts[0])
-                except ValueError:
-                    continue
-                try:
-                    point[1] = float(parts[1])
-                except (ValueError, IndexError):
-                    pass
-                self._scans[currentID]["data"].append(point)
-                self._scans[currentID]["pointsCount"] += 1
+            point = [0, 100.0]
+            try:
+                point[0] = float(parts[0])
+            except ValueError:
                 continue
+            try:
+                point[1] = float(parts[1])
+            except (ValueError, IndexError):
+                pass
+            if currentID is None:
+                if loose is None:
+                    loose = newScan()
+                    scans[loose].update(defaults)
+                    if looseTitle is not None:
+                        scans[loose]["title"] = looseTitle
+                scanID = loose
+            else:
+                scanID = currentID
+            scans[scanID]["data"].append(point)
+            scans[scanID]["pointsCount"] += 1
 
         # make scanlist
         if self._scans:
