@@ -63,9 +63,18 @@ def main(argv=None):
 
     options = cli.parse_args(argv)
 
+    # hand the files to an mMass already running, before importing the GUI
+    server = None
+    if not options.newInstance:
+        from mmass_app import instance
+
+        server = instance.claim(options)
+        if server == instance.FORWARDED:
+            return 0
+
     from mmass_app import gui_app
 
-    return gui_app.run(options)
+    return gui_app.run(options, server)
 
 
 if __name__ == "__main__":

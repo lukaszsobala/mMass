@@ -17,6 +17,7 @@
 
 
 # load libs
+import atexit
 import sys
 import os
 import copy
@@ -250,35 +251,81 @@ if not os.path.exists(confdir):
 
 _auto_save_enabled = False
 
+# Every change to a setting is saved. Writing (and syncing) the whole file at
+# once made a slider drag in Canvas Properties write it ten times per step,
+# which a network home folder cannot keep up with. The GUI therefore defers
+# the write (deferSaving): the changes of half a second are saved together,
+# and whatever is still pending when mMass exits is saved then.
+SAVE_DELAY = 500  # ms
+_save_scheduler = None  # schedule(delay_ms, function), or None to save at once
+_save_pending = False
+
+
+def deferSaving(scheduler):
+    """Save changed settings later, through scheduler(delay_ms, function).
+
+    scheduler is called from whatever thread changed a setting.
+    """
+
+    global _save_scheduler
+    _save_scheduler = scheduler
+
+
+def _changed():
+    """A setting changed: save now, or soon when saving is deferred."""
+
+    global _save_pending
+    if _save_scheduler is None:
+        saveConfig()
+        return
+    if _save_pending:
+        return
+    _save_pending = True
+    try:
+        _save_scheduler(SAVE_DELAY, flushSave)
+    except Exception:
+        _save_pending = False
+        saveConfig()
+
+
+def flushSave():
+    """Save the settings if a deferred save is pending."""
+
+    if _save_pending:
+        saveConfig()
+
+
+atexit.register(flushSave)
+
 class ConfigList(list):
     def __setitem__(self, key, value):
         super(ConfigList, self).__setitem__(key, value)
         if _auto_save_enabled:
-            saveConfig()
+            _changed()
     def __delitem__(self, key):
         super(ConfigList, self).__delitem__(key)
         if _auto_save_enabled:
-            saveConfig()
+            _changed()
     def append(self, x):
         super(ConfigList, self).append(x)
         if _auto_save_enabled:
-            saveConfig()
+            _changed()
     def extend(self, x):
         super(ConfigList, self).extend(x)
         if _auto_save_enabled:
-            saveConfig()
+            _changed()
     def remove(self, x):
         super(ConfigList, self).remove(x)
         if _auto_save_enabled:
-            saveConfig()
+            _changed()
     def insert(self, i, x):
         super(ConfigList, self).insert(i, x)
         if _auto_save_enabled:
-            saveConfig()
+            _changed()
     def pop(self, i: SupportsIndex = -1):
         res = super(ConfigList, self).pop(i)
         if _auto_save_enabled:
-            saveConfig()
+            _changed()
         return res
     def clear(self):
         del self[:]
@@ -299,12 +346,12 @@ class ConfigDict(dict):
             value = ConfigDict(value)
         super(ConfigDict, self).__setitem__(key, value)
         if _auto_save_enabled:
-            saveConfig()
+            _changed()
 
     def __delitem__(self, key):
         super(ConfigDict, self).__delitem__(key)
         if _auto_save_enabled:
-            saveConfig()
+            _changed()
 
 # INIT DEFAULT VALUES
 # -------------------
@@ -334,7 +381,6 @@ main = {
     "errorUnits": "Da",
     "printQuality": 5,
     "useServer": 1,
-    "serverPort": 65456,
     "reverseScrolling": 0,
     "macListCtrlGeneric": 1,
     "peaklistColumns": [
@@ -916,18 +962,16 @@ links = {
     "mMassDownload": "https://github.com/lukaszsobala/mMass/releases",
     "mMassWhatsNew": "https://github.com/lukaszsobala/mMass/releases",
     "biomedmstools": "https://ms.biomed.cas.cz/MSTools/",
-    "blast": "https://www.ebi.ac.uk/Tools/blastall/",
-    "clustalw": "https://www.ebi.ac.uk/Tools/clustalw/",
-    "deltamass": "https://www.abrf.org/index.cfm/dm.home",
+    "blast": "https://www.ebi.ac.uk/jdispatcher/sss/ncbiblast",
+    "clustalw": "https://www.ebi.ac.uk/jdispatcher/msa/clustalo",
     "emblebi": "https://www.ebi.ac.uk/services/",
     "expasy": "https://www.expasy.org/",
-    "fasta": "https://www.ebi.ac.uk/Tools/fasta33/",
+    "fasta": "https://www.ebi.ac.uk/jdispatcher/sss/fasta",
     "matrixscience": "https://www.matrixscience.com/",
-    "muscle": "https://phylogenomics.berkeley.edu/cgi-bin/muscle/input_muscle.py",
-    "ncbi": "https://www.ncbi.nlm.nih.gov/Entrez/",
-    "pdb": "https://www.rcsb.org/pdb/",
-    "pir": "https://pir.georgetown.edu/",
-    "profound": "https://prowl.rockefeller.edu/prowl-cgi/profound.exe",
+    "muscle": "https://www.ebi.ac.uk/jdispatcher/msa/muscle",
+    "ncbi": "https://www.ncbi.nlm.nih.gov/",
+    "pdb": "https://www.rcsb.org/",
+    "pir": "https://proteininformationresource.org/",
     "prospector": "https://prospector.ucsf.edu/",
     "unimod": "https://www.unimod.org/",
     "uniprot": "https://www.uniprot.org/",
@@ -940,7 +984,9 @@ links = {
 # links (names not built into mMass) are read from / written to the user XML.
 # "Retired" names are links that no longer exist and must never be restored.
 _builtinLinks = frozenset(links)
-_retiredLinks = frozenset({"mMassTwitter", "mMassForum", "mMassDonate"})
+# Delta Mass (ABRF) and ProFound (Rockefeller) went offline; UniMod covers
+# the former.
+_retiredLinks = frozenset({"mMassTwitter", "mMassForum", "mMassDonate", "deltamass", "profound"})
 
 
 def isManagedLink(name):
@@ -1366,8 +1412,10 @@ CONFIG_SCHEMA_VERSION = 2
 def saveConfig(path=None):
     """Serialize the config sections to JSON."""
 
+    global _save_pending
     if path is None:
         path = getConfigPath()
+        _save_pending = False  # this writes what a deferred save would
 
     data: dict = {"schemaVersion": CONFIG_SCHEMA_VERSION}
     for name in _CONFIG_SECTIONS:
