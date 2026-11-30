@@ -48,6 +48,7 @@ from . import doc
 from . import session
 from . import differences
 from . import processing as processingSteps
+from . import shortcuts
 
 from .panel_about import panelAbout
 from .panel_calibration import panelCalibration
@@ -235,12 +236,10 @@ class mainFrame(wx.Frame):
         self.makeMenubar()
         self.SetMenuBar(self.menubar)
 
-        # Restore the global Ctrl+Shift+A ("Convert All to Envelopes") shortcut.
-        # It used to be supplied by a Processing-menu accelerator that has since
-        # been removed, so register it as a frame accelerator instead -- this
-        # keeps it firing regardless of which panel has focus (the peak-list
-        # popup handler only covers the case where the list itself is focused).
-        # Ctrl+Alt+Shift+A does the same in every open document.
+        # Ctrl+Shift+A ("Convert All to Envelopes", in every open document with
+        # Alt) has no menu item: the router below runs it. A native accelerator
+        # for it would also catch AltGr+Shift+A, a capital letter in Polish,
+        # typed into a text field on Windows (where AltGr is Ctrl+Alt).
         self.Bind(
             wx.EVT_MENU,
             self.onConvertAllToEnvelopes,
@@ -251,22 +250,28 @@ class mainFrame(wx.Frame):
             self.onConvertAllToEnvelopesInAllDocuments,
             id=ID_processingConvertAllToEnvelopesAllDocuments,
         )
-        self.SetAcceleratorTable(
-            wx.AcceleratorTable(
-                [
-                    wx.AcceleratorEntry(
-                        wx.ACCEL_CTRL | wx.ACCEL_SHIFT,
-                        ord("A"),
-                        ID_processingConvertAllToEnvelopes,
-                    ),
-                    wx.AcceleratorEntry(
-                        wx.ACCEL_CTRL | wx.ACCEL_ALT | wx.ACCEL_SHIFT,
-                        ord("A"),
-                        ID_processingConvertAllToEnvelopesAllDocuments,
-                    ),
-                ]
-            )
+
+        # every shortcut of the main window, first, from wherever the focus
+        # is: its own controls and the tool windows (see gui.shortcuts)
+        self.shortcutRouter = shortcuts.ShortcutRouter(
+            self,
+            extra={
+                (wx.MOD_CONTROL | wx.MOD_SHIFT, ord("A")): ID_processingConvertAllToEnvelopes,
+                (
+                    wx.MOD_CONTROL | wx.MOD_ALT | wx.MOD_SHIFT,
+                    ord("A"),
+                ): ID_processingConvertAllToEnvelopesAllDocuments,
+            },
+            # Close in a tool window closes that window, with or without
+            # a document (onDocumentClose)
+            toolCommands=[ID_documentClose],
+            onFront=self.updateCloseItem,
         )
+
+        # keys reach no window while nothing in it has the focus, as after the
+        # focused button is disabled or hidden: menu shortcuts still work then,
+        # but the Ctrl+Shift+A above (no menu item) did nothing until a click
+        self.Bind(wx.EVT_IDLE, self.onIdleFocus)
 
         # status bar: also where the URL fallback is shown on Wayland
         if not self._menuTipEnabled and self._STATUS_BAR_FALLBACK:
@@ -1874,14 +1879,22 @@ class mainFrame(wx.Frame):
 
     # ----
 
+    def onIdleFocus(self, evt):
+        """Give the canvas the focus when nothing in the window has it."""
+
+        evt.Skip()
+        if self.IsActive():
+            self._focusCanvasIfUnfocused()
+
+    # ----
+
     def _focusCanvasIfUnfocused(self):
         """Give the spectrum canvas the keyboard focus when nothing in the
         window has it.
 
-        After a document is opened nothing does, and the frame's accelerators
-        (Ctrl+Shift+A, Convert All to Envelopes) are only looked up for a key
-        that reaches a focused window -- so the shortcut did nothing until the
-        user first clicked somewhere. A control the user is in keeps the focus,
+        After a document is opened nothing does, and a key reaches no window
+        then -- so Ctrl+Shift+A (Convert All to Envelopes, which has no menu
+        item) did nothing until the user first clicked somewhere. A control the user is in keeps the focus,
         in a tool window too (the Mass Calculator opens a document and stays).
         """
 
@@ -2354,6 +2367,13 @@ class mainFrame(wx.Frame):
     ):
         """Close current document."""
 
+        # Ctrl+W (Cmd+W) in a tool window closes that window, not the document
+        # behind it
+        tool = shortcuts.toolWindowOf(self, evt)
+        if tool is not None:
+            tool.Close()
+            return False
+
         # check document
         if docIndex is None:
             docIndex = self.currentDocument
@@ -2523,6 +2543,11 @@ class mainFrame(wx.Frame):
 
     def onDocumentCloseAll(self, evt=None):
         """Close all documents."""
+
+        # not from a tool window (Shift+Ctrl+W there, Cmd on macOS)
+        if shortcuts.toolWindowOf(self, evt) is not None:
+            wx.Bell()
+            return False
 
         # close panels
         if self.processingPanel:
@@ -3932,8 +3957,8 @@ class mainFrame(wx.Frame):
     def onConvertAllToEnvelopes(self, evt=None):
         """Convert every labelled peak/envelope to envelopes (works from anywhere).
 
-        Wired to a frame accelerator (Shift+Ctrl+A) so it fires regardless of
-        which panel has focus, not only when the peak list is focused.
+        Run by Shift+Ctrl+A (gui.shortcuts) wherever the focus is, not only
+        when the peak list is focused.
         """
 
         if not self.documents:
@@ -3946,7 +3971,7 @@ class mainFrame(wx.Frame):
     def onConvertAllToEnvelopesInAllDocuments(self, evt=None):
         """"Convert All to Envelopes" in every open document.
 
-        Wired to a frame accelerator (Shift+Alt+Ctrl+A) as well.
+        Run by Shift+Alt+Ctrl+A (gui.shortcuts) as well.
         """
 
         if not self.documents:
@@ -6576,6 +6601,21 @@ class mainFrame(wx.Frame):
             self.menubar.SetLabel(itemID, label)
 
     # ----
+
+    def updateCloseItem(self):
+        """Enable Close for the current document or the tool window in front.
+
+        On macOS the main window's menu bar also serves the tool windows, and
+        Cmd+W there closes the tool window (onDocumentClose).
+        """
+
+        self.menubar.Enable(
+            ID_documentClose,
+            self.currentDocument is not None
+            or shortcuts.toolWindowInFront(self) is not None,
+        )
+
+    # ----
     def updateControls(self):
         """Update menubar and toolbar items state."""
 
@@ -6594,7 +6634,7 @@ class mainFrame(wx.Frame):
             document = self.documents[self.currentDocument]
 
         # update menubar
-        self.menubar.Enable(ID_documentClose, enable)
+        self.updateCloseItem()
         self.menubar.Enable(ID_documentCloseAll, bool(self.documents))
         self.menubar.Enable(ID_documentSave, enable)
         self.menubar.Enable(ID_documentSaveAs, enable)

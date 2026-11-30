@@ -279,8 +279,7 @@ class panelDocuments(wx.Panel):
         A click this panel handles itself (solo, show/hide, picking items
         together) is not passed on to the tree, so the tree does not take the
         focus as it does on a plain click. Without it the focus could stay
-        nowhere, and the frame's accelerators (Ctrl+Shift+A, Convert All to
-        Envelopes) only work for a key that reaches a focused window.
+        nowhere, and a key that reaches no window runs no shortcut.
         """
 
         if wx.Window.FindFocus() is not self.documentTree:
