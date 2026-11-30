@@ -2440,8 +2440,16 @@ def _readJSON(path, section):
     return {k: v for k, v in entries.items() if isinstance(v, dict)}
 
 
+# called with the path before a library file is written; when it returns False
+# the file is not written (the GUI keeps a library it could not read this way)
+writeGuard = None
+
+
 def _writeJSON(path, data):
     """Serialize a library payload atomically."""
+
+    if writeGuard is not None and not writeGuard(path):
+        return False
 
     try:
         encoded = json.dumps(data, indent=2, ensure_ascii=False)

@@ -18,12 +18,91 @@
 # load libs
 import json
 import os.path
+import shutil
+import sys
+import time
 import xml.dom.minidom
 import copy
 
 # load modules
 from . import config
 import mspy
+import mspy.blocks
+
+# KEEP LIBRARIES THAT CANNOT BE READ
+# ----------------------------------
+# A library file mMass cannot read (a half-synced share, a hand edit, a newer
+# format) is left exactly as it is, and the library runs on its defaults: they
+# used to be saved over it at once, and the user's own library was gone. When
+# the user later saves that library, a copy of the unreadable file is kept
+# beside it first.
+
+# {real path: library name} of the files that could not be read
+unreadable = {}
+
+
+def keepUnreadable(path):
+    """Copy an unreadable library aside before it is first written over.
+
+    Returns False when the copy could not be made: the write must not go on.
+    """
+
+    real = os.path.realpath(path)
+    name = unreadable.get(real)
+    if name is None:
+        return True
+
+    kept = real + time.strftime(".unreadable-%Y%m%d-%H%M%S")
+    try:
+        shutil.copy2(real, kept)
+    except OSError as exc:
+        sys.stderr.write(
+            "mMass: not saving the %s library: could not keep a copy of the "
+            "unreadable %s (%s)\n" % (name, real, exc)
+        )
+        return False
+
+    del unreadable[real]
+    sys.stderr.write("mMass: the unreadable %s was kept as %s\n" % (real, kept))
+    return True
+
+
+mspy.blocks.writeGuard = keepUnreadable
+
+
+def _loadLibrary(name, load, save, defaults=None):
+    """Load a library; keep its file and use the defaults if it is unreadable.
+
+    defaults loads the bundled default library into memory, for libraries
+    whose in-code default is empty.
+    """
+
+    path = config.getLibraryPath(name)
+    try:
+        load()
+        return
+    except Exception as exc:
+        error = exc
+
+    # nothing to keep: write the defaults, as for a first start
+    if not os.path.exists(path):
+        try:
+            save()
+        except Exception:
+            pass
+        return
+
+    unreadable[os.path.realpath(path)] = name
+    sys.stderr.write(
+        "mMass: could not read the %s library %s (%s); it is left as it is and "
+        "the defaults are used.\n" % (name, path, error)
+    )
+    if defaults is not None:
+        try:
+            defaults()
+        except Exception:
+            pass
+
 
 # MIGRATE PRE-7.0 XML LIBRARIES, THEN SEED ANY THAT ARE STILL MISSING
 # -------------------------------------------------------------------
@@ -69,25 +148,30 @@ for _name in ("monomers", "modifications", "enzymes"):
 # LOAD USER'S LIBS INTO MSPY
 # --------------------------
 
-try:
-    mspy.loadMonomers(config.getLibraryPath("monomers"), clear=False)
-except Exception:
-    mspy.saveMonomers(config.getLibraryPath("monomers"))
+_loadLibrary(
+    "monomers",
+    lambda: mspy.loadMonomers(config.getLibraryPath("monomers"), clear=False),
+    lambda: mspy.saveMonomers(config.getLibraryPath("monomers")),
+)
 
-try:
-    mspy.loadModifications(config.getLibraryPath("modifications"), clear=False)
-except Exception:
-    mspy.saveModifications(config.getLibraryPath("modifications"))
+_loadLibrary(
+    "modifications",
+    lambda: mspy.loadModifications(
+        config.getLibraryPath("modifications"), clear=False
+    ),
+    lambda: mspy.saveModifications(config.getLibraryPath("modifications")),
+)
 
 # the built-in expressions, taken before the user's library replaces them
 _builtinEnzymeExpressions = {
     name: item.expression for name, item in mspy.enzymes.items()
 }
 
-try:
-    mspy.loadEnzymes(config.getLibraryPath("enzymes"), clear=False)
-except Exception:
-    mspy.saveEnzymes(config.getLibraryPath("enzymes"))
+_loadLibrary(
+    "enzymes",
+    lambda: mspy.loadEnzymes(config.getLibraryPath("enzymes"), clear=False),
+    lambda: mspy.saveEnzymes(config.getLibraryPath("enzymes")),
+)
 
 
 def repairEnzymeExpressions(legacyPath, builtin):
@@ -1409,6 +1493,9 @@ def _readJSON(path, section):
 def _writeJSON(path, data):
     """Serialize a library payload atomically."""
 
+    if not keepUnreadable(path):
+        return False
+
     try:
         encoded = json.dumps(data, indent=2, ensure_ascii=False)
     except (TypeError, ValueError):
@@ -1443,25 +1530,21 @@ for _name, _readXML, _saveJSON in (
             _name + ".json", config.getLibraryPath(_name)
         )
 
-try:
-    loadPresets()
-except Exception:
-    savePresets()
+def _bundled(name):
+    """Path of the bundled default of a library."""
 
-try:
-    loadReferences()
-except Exception:
-    saveReferences()
+    return config.get_default_config_source_path(name + ".json")
 
-try:
-    loadCompounds()
-except Exception:
-    saveCompounds()
 
-try:
-    loadMascot()
-except Exception:
-    saveMascot()
+_loadLibrary("presets", loadPresets, savePresets)
+_loadLibrary("references", loadReferences, saveReferences)
+_loadLibrary(
+    "compounds",
+    loadCompounds,
+    saveCompounds,
+    defaults=lambda: loadCompounds(_bundled("compounds")),
+)
+_loadLibrary("mascot", loadMascot, saveMascot)
 
 # new in this release, so there is no legacy XML to migrate. An unreadable
 # file is left alone rather than overwritten with the (empty) in-code default.
@@ -1470,7 +1553,4 @@ if not os.path.exists(config.getLibraryPath("differences")):
         "differences.json", config.getLibraryPath("differences")
     )
 
-try:
-    loadDifferences()
-except Exception:
-    pass
+_loadLibrary("differences", loadDifferences, lambda: None)
