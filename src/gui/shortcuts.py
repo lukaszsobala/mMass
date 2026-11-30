@@ -94,9 +94,23 @@ def toolWindowOf(frame, evt):
         return None
     source = evt.GetEventObject()
     if isinstance(source, wx.Window):
-        window = wx.GetTopLevelParent(source)
-    else:
-        window = wx.GetActiveWindow()
+        return _toolWindow(frame, wx.GetTopLevelParent(source))
+    return toolWindowInFront(frame)
+
+
+def toolWindowInFront(frame):
+    """The tool window of frame in front of the others, or None."""
+
+    # GTK gives the focused control, not its window
+    window = wx.GetActiveWindow()
+    if window is not None:
+        window = wx.GetTopLevelParent(window)
+    return _toolWindow(frame, window)
+
+
+def _toolWindow(frame, window):
+    """window if it is a tool window of frame (not a dialog), else None."""
+
     if (
         window is None
         or window is frame
@@ -120,13 +134,22 @@ class ShortcutRouter:
 
     extra maps (modifiers, key code) to the ids of commands that have no menu
     item. A command knows the window its key came from (toolWindowOf).
+
+    toolCommands are the ids of menu commands that act on the tool window
+    they come from (Close): from there they run even while the main window
+    has them disabled. onFront is called whenever another window comes to
+    the front, so the main window can enable them in its menu bar, which on
+    macOS also serves the tool windows and handles Cmd keys itself.
     """
 
-    def __init__(self, frame, extra=None):
+    def __init__(self, frame, extra=None, toolCommands=(), onFront=None):
         self.frame = frame
         self.extra = dict(extra or {})
+        self.toolCommands = set(toolCommands)
+        self.onFront = onFront
         self.app = wx.GetApp()
         self.app.Bind(wx.EVT_CHAR_HOOK, self.onCharHook)
+        self.app.Bind(wx.EVT_ACTIVATE, self.onActivate)
         self._acceleratorsOff = False
         frame.Bind(wx.EVT_WINDOW_DESTROY, self.onFrameDestroy)
 
@@ -138,6 +161,20 @@ class ShortcutRouter:
         evt.Skip()
         if evt.GetEventObject() is self.frame:
             self.app.Unbind(wx.EVT_CHAR_HOOK, handler=self.onCharHook)
+            self.app.Unbind(wx.EVT_ACTIVATE, handler=self.onActivate)
+
+    # ----
+
+    def onActivate(self, evt):
+        """Tell the main window, once it is settled, which window is in front."""
+
+        evt.Skip()
+        if self.onFront is not None:
+            wx.CallAfter(self._front)
+
+    def _front(self):
+        if self.frame and self.onFront is not None:
+            self.onFront()
 
     # ----
 
@@ -184,9 +221,12 @@ class ShortcutRouter:
             command, item = self.extra[key], None
         else:
             item = menuShortcuts(frame.GetMenuBar()).get(key)
-            if item is None or not item.IsEnabled():
+            if item is None:
                 return None
             command = item.GetId()
+            fromTool = owner is not frame and command in self.toolCommands
+            if not item.IsEnabled() and not fromTool:
+                return None
 
         return command, item
 

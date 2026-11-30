@@ -262,6 +262,10 @@ class mainFrame(wx.Frame):
                     ord("A"),
                 ): ID_processingConvertAllToEnvelopesAllDocuments,
             },
+            # Close in a tool window closes that window, with or without
+            # a document (onDocumentClose)
+            toolCommands=[ID_documentClose],
+            onFront=self.updateCloseItem,
         )
 
         # keys reach no window while nothing in it has the focus, as after the
@@ -6597,6 +6601,21 @@ class mainFrame(wx.Frame):
             self.menubar.SetLabel(itemID, label)
 
     # ----
+
+    def updateCloseItem(self):
+        """Enable Close for the current document or the tool window in front.
+
+        On macOS the main window's menu bar also serves the tool windows, and
+        Cmd+W there closes the tool window (onDocumentClose).
+        """
+
+        self.menubar.Enable(
+            ID_documentClose,
+            self.currentDocument is not None
+            or shortcuts.toolWindowInFront(self) is not None,
+        )
+
+    # ----
     def updateControls(self):
         """Update menubar and toolbar items state."""
 
@@ -6615,7 +6634,7 @@ class mainFrame(wx.Frame):
             document = self.documents[self.currentDocument]
 
         # update menubar
-        self.menubar.Enable(ID_documentClose, enable)
+        self.updateCloseItem()
         self.menubar.Enable(ID_documentCloseAll, bool(self.documents))
         self.menubar.Enable(ID_documentSave, enable)
         self.menubar.Enable(ID_documentSaveAs, enable)

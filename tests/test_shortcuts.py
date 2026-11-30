@@ -25,6 +25,9 @@ ID_CONVERT = wx.NewIdRef()
 # the tool window each command came from (shortcuts.toolWindowOf), in order
 SOURCES = []
 
+# the tool window in front each time the router said the front changed
+FRONTS = []
+
 
 @pytest.fixture
 def wx_app():
@@ -62,6 +65,7 @@ def main(wx_app):
 
     run = []
     SOURCES.clear()
+    FRONTS.clear()
 
     def record(evt):
         run.append((evt.GetId(), evt.GetInt()))
@@ -69,7 +73,10 @@ def main(wx_app):
 
     frame.Bind(wx.EVT_MENU, record)
     router = shortcuts.ShortcutRouter(
-        frame, extra={(wx.MOD_CONTROL | wx.MOD_SHIFT, ord("A")): ID_CONVERT}
+        frame,
+        extra={(wx.MOD_CONTROL | wx.MOD_SHIFT, ord("A")): ID_CONVERT},
+        toolCommands=[ID_CLOSE],
+        onFront=lambda: FRONTS.append(shortcuts.toolWindowInFront(frame)),
     )
     canvas = wx.Panel(frame)
     yield frame, canvas, router, run
@@ -184,6 +191,46 @@ def test_a_command_knows_the_tool_window_its_key_came_from(main):
 
     assert run == [(ID_CLOSE, 0), (ID_CLOSE, 0)]
     assert SOURCES == [tool, None]
+
+
+def test_close_reaches_a_tool_window_without_a_document(main):
+    # Close is disabled while no document is selected; in a tool window
+    # Ctrl+W closes that window, so it still runs there
+    frame, canvas, router, run = main
+    frame.GetMenuBar().Enable(ID_CLOSE, False)
+    tool = wx.Frame(frame, title="Mass Calculator")
+    button = wx.Button(tool, label="Calculate")
+
+    _press(router, button, ord("W"), ctrl=True)
+    evt = _press(router, canvas, ord("W"), ctrl=True)
+    _press(router, button, ord("N"), ctrl=True)
+
+    assert run == [(ID_CLOSE, 0)]
+    assert SOURCES == [tool]
+    assert evt.GetSkipped()
+
+
+@pytest.mark.parametrize("front", ["tool", "tool control", "main", "dialog"])
+def test_the_main_window_hears_which_window_came_to_the_front(main, monkeypatch, front):
+    # so its menu bar can enable Close for a tool window (macOS: Cmd+W)
+    frame, canvas, router, run = main
+    tool = wx.Frame(frame, title="Mass Calculator")
+    windows = {
+        "tool": tool,
+        # GTK gives the focused control as the active window
+        "tool control": wx.Button(tool, label="Calculate"),
+        "main": frame,
+        "dialog": wx.Dialog(frame, title="Preferences"),
+    }
+    monkeypatch.setattr(wx, "GetActiveWindow", lambda: windows[front])
+    evt = wx.ActivateEvent(wx.wxEVT_ACTIVATE, True)
+    evt.SetEventObject(windows[front])
+
+    router.onActivate(evt)
+    assert FRONTS == [] and evt.GetSkipped()
+    wx.GetApp().ProcessPendingEvents()
+
+    assert FRONTS == [tool if front.startswith("tool") else None]
 
 
 @pytest.mark.parametrize("front", ["tool", "main", "dialog", "none"])
