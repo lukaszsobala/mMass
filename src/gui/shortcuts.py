@@ -81,6 +81,32 @@ def keyOf(evt):
     return (modifiers, key)
 
 
+def toolWindowOf(frame, evt):
+    """The tool window of frame a command came from, or None.
+
+    The router gives its commands the window the key was pressed in. A menu
+    command comes from the window in front: on macOS the one menu bar serves
+    every window, and handles Cmd keys before the router sees them. A call
+    without an event (mMass itself) comes from no tool window.
+    """
+
+    if evt is None:
+        return None
+    source = evt.GetEventObject()
+    if isinstance(source, wx.Window):
+        window = wx.GetTopLevelParent(source)
+    else:
+        window = wx.GetActiveWindow()
+    if (
+        window is None
+        or window is frame
+        or isinstance(window, wx.Dialog)
+        or window.GetParent() is not frame
+    ):
+        return None
+    return window
+
+
 def _isTextField(window):
     """Whether window is a field the user types text into."""
 
@@ -93,14 +119,12 @@ class ShortcutRouter:
     """Run the main window's shortcuts from wherever the focus is.
 
     extra maps (modifiers, key code) to the ids of commands that have no menu
-    item; mainOnly are the ids that only the main window's own keys run
-    (Ctrl+W in a tool window would otherwise close the document behind it).
+    item. A command knows the window its key came from (toolWindowOf).
     """
 
-    def __init__(self, frame, extra=None, mainOnly=()):
+    def __init__(self, frame, extra=None):
         self.frame = frame
         self.extra = dict(extra or {})
-        self.mainOnly = set(mainOnly)
         self.app = wx.GetApp()
         self.app.Bind(wx.EVT_CHAR_HOOK, self.onCharHook)
         self._acceleratorsOff = False
@@ -129,7 +153,7 @@ class ShortcutRouter:
         if command is None:
             evt.Skip()
             return
-        self.run(*command)
+        self.run(*command, source=evt.GetEventObject())
 
     # ----
 
@@ -164,8 +188,6 @@ class ShortcutRouter:
                 return None
             command = item.GetId()
 
-        if owner is not frame and command in self.mainOnly:
-            return None
         return command, item
 
     # ----
@@ -215,11 +237,11 @@ class ShortcutRouter:
 
     # ----
 
-    def run(self, command, item=None):
-        """Send the command as the menu would."""
+    def run(self, command, item=None, source=None):
+        """Send the command as the menu would, from the window source."""
 
         event = wx.CommandEvent(wx.wxEVT_MENU, command)
-        event.SetEventObject(self.frame)
+        event.SetEventObject(source if source is not None else self.frame)
         if item is not None and item.IsCheckable():
             item.Check(item.GetKind() == wx.ITEM_RADIO or not item.IsChecked())
             event.SetInt(int(item.IsChecked()))

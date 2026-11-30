@@ -262,7 +262,6 @@ class mainFrame(wx.Frame):
                     ord("A"),
                 ): ID_processingConvertAllToEnvelopesAllDocuments,
             },
-            mainOnly=(ID_documentClose, ID_documentCloseAll),
         )
 
         # keys reach no window while nothing in it has the focus, as after the
@@ -2364,6 +2363,13 @@ class mainFrame(wx.Frame):
     ):
         """Close current document."""
 
+        # Ctrl+W (Cmd+W) in a tool window closes that window, not the document
+        # behind it
+        tool = shortcuts.toolWindowOf(self, evt)
+        if tool is not None:
+            tool.Close()
+            return False
+
         # check document
         if docIndex is None:
             docIndex = self.currentDocument
@@ -2533,6 +2539,11 @@ class mainFrame(wx.Frame):
 
     def onDocumentCloseAll(self, evt=None):
         """Close all documents."""
+
+        # not from a tool window (Shift+Ctrl+W there, Cmd on macOS)
+        if shortcuts.toolWindowOf(self, evt) is not None:
+            wx.Bell()
+            return False
 
         # close panels
         if self.processingPanel:

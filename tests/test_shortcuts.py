@@ -22,6 +22,9 @@ ID_RULER = wx.NewIdRef()
 ID_DISABLED = wx.NewIdRef()
 ID_CONVERT = wx.NewIdRef()
 
+# the tool window each command came from (shortcuts.toolWindowOf), in order
+SOURCES = []
+
 
 @pytest.fixture
 def wx_app():
@@ -58,11 +61,15 @@ def main(wx_app):
     menubar.Enable(ID_DISABLED, False)
 
     run = []
-    frame.Bind(wx.EVT_MENU, lambda evt: run.append((evt.GetId(), evt.GetInt())))
+    SOURCES.clear()
+
+    def record(evt):
+        run.append((evt.GetId(), evt.GetInt()))
+        SOURCES.append(shortcuts.toolWindowOf(frame, evt))
+
+    frame.Bind(wx.EVT_MENU, record)
     router = shortcuts.ShortcutRouter(
-        frame,
-        extra={(wx.MOD_CONTROL | wx.MOD_SHIFT, ord("A")): ID_CONVERT},
-        mainOnly=(ID_CLOSE,),
+        frame, extra={(wx.MOD_CONTROL | wx.MOD_SHIFT, ord("A")): ID_CONVERT}
     )
     canvas = wx.Panel(frame)
     yield frame, canvas, router, run
@@ -166,15 +173,36 @@ def test_shortcuts_work_in_a_tool_window(main):
     assert run == [(ID_CONVERT, 0), (ID_RULER, 0)]
 
 
-def test_a_tool_window_does_not_close_the_document(main):
+def test_a_command_knows_the_tool_window_its_key_came_from(main):
+    # Ctrl+W there closes that window, not the document behind it
     frame, canvas, router, run = main
     tool = wx.Frame(frame, title="Mass Calculator")
+    button = wx.Button(tool, label="Calculate")
 
-    evt = _press(router, tool, ord("W"), ctrl=True)
-    assert run == [] and evt.GetSkipped()
-
+    _press(router, button, ord("W"), ctrl=True)
     _press(router, canvas, ord("W"), ctrl=True)
-    assert run == [(ID_CLOSE, 0)]
+
+    assert run == [(ID_CLOSE, 0), (ID_CLOSE, 0)]
+    assert SOURCES == [tool, None]
+
+
+@pytest.mark.parametrize("front", ["tool", "main", "dialog", "none"])
+def test_a_menu_command_comes_from_the_window_in_front(main, monkeypatch, front):
+    # the macOS menu bar serves every window and handles Cmd+W itself
+    frame, canvas, router, run = main
+    windows = {
+        "tool": wx.Frame(frame, title="Mass Calculator"),
+        "main": frame,
+        "dialog": wx.Dialog(frame, title="Preferences"),
+        "none": None,
+    }
+    monkeypatch.setattr(wx, "GetActiveWindow", lambda: windows[front])
+    evt = wx.CommandEvent(wx.wxEVT_MENU, ID_CLOSE)
+    evt.SetEventObject(frame.GetMenuBar().GetMenu(0))
+
+    expected = windows["tool"] if front == "tool" else None
+    assert shortcuts.toolWindowOf(frame, evt) is expected
+    assert shortcuts.toolWindowOf(frame, None) is None
 
 
 def test_dialogs_and_other_windows_keep_their_keys(main):
