@@ -221,6 +221,35 @@ def test_altgr_letters_can_be_typed_into_fields_on_windows(main, monkeypatch):
     assert run == [(ID_AUTOSCALE, 0), (ID_CONVERT, 0)]
 
 
+def test_altgr_typing_takes_the_menu_shortcuts_away_for_that_key(main, monkeypatch):
+    # Windows would translate AltGr+L (ł) into Ctrl+Alt+L before the field
+    # sees it; the router empties the menu bar's table for that key press
+    monkeypatch.setattr(shortcuts, "ALTGR_IS_CTRL_ALT", True)
+    frame, canvas, router, run = main
+    field = wx.TextCtrl(frame)
+    menubar = frame.GetMenuBar()
+
+    evt = _press(router, field, ord("L"), ctrl=True, alt=True)
+
+    assert run == [] and evt.GetSkipped()
+    assert not menubar.GetAcceleratorTable().IsOk()
+
+    wx.GetApp().ProcessPendingEvents()
+    assert menubar.GetAcceleratorTable().IsOk()
+
+
+def test_the_menu_shortcuts_stay_for_keys_outside_text_fields(main, monkeypatch):
+    monkeypatch.setattr(shortcuts, "ALTGR_IS_CTRL_ALT", True)
+    frame, canvas, router, run = main
+    menubar = frame.GetMenuBar()
+    menubar.SetAcceleratorTable(shortcuts.menuAccelerators(menubar))
+
+    _press(router, canvas, ord("L"), ctrl=True, alt=True)
+
+    assert run == [(ID_LABELS, 1)]
+    assert menubar.GetAcceleratorTable().IsOk()
+
+
 def test_ctrl_alt_shortcuts_work_in_fields_where_altgr_is_its_own_key(
     main, monkeypatch
 ):

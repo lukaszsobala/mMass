@@ -10,6 +10,11 @@ nothing until the main window was clicked.
 The router sees every key first (wxEVT_CHAR_HOOK reaches the application from
 any window) and runs the main window's command for it, from the main window
 and from the tool windows it owns, as wxMSW and macOS menu bars do.
+
+Windows reports AltGr as Ctrl+Alt, and translates a menu shortcut before the
+focused control sees the key: AltGr+L, a Polish ł, typed into a text field ran
+Ctrl+Alt+L (Hide Labels). The router sees such a key before that translation
+and takes the menu bar's shortcuts away for just that key press.
 """
 
 import wx
@@ -23,10 +28,9 @@ FUNCTION_KEYS = range(wx.WXK_F1, wx.WXK_F24 + 1)
 ALTGR_IS_CTRL_ALT = wx.Platform == "__WXMSW__"
 
 
-def menuShortcuts(menubar):
-    """{(modifiers, key code): menu item} of every item with a shortcut."""
+def _shortcutItems(menubar):
+    """(menu item, its accelerator entry) of every item with a shortcut."""
 
-    shortcuts = {}
     menus = [menu for menu, _ in menubar.GetMenus()]
     while menus:
         for item in menus.pop().GetMenuItems():
@@ -35,8 +39,27 @@ def menuShortcuts(menubar):
                 continue
             accel = item.GetAccel()
             if accel is not None and accel.GetKeyCode():
-                shortcuts[(accel.GetFlags() & MODIFIERS, accel.GetKeyCode())] = item
-    return shortcuts
+                yield item, accel
+
+
+def menuShortcuts(menubar):
+    """{(modifiers, key code): menu item} of every item with a shortcut."""
+
+    return {
+        (accel.GetFlags() & MODIFIERS, accel.GetKeyCode()): item
+        for item, accel in _shortcutItems(menubar)
+    }
+
+
+def menuAccelerators(menubar):
+    """The accelerator table Windows keeps for the menu bar's shortcuts."""
+
+    return wx.AcceleratorTable(
+        [
+            wx.AcceleratorEntry(accel.GetFlags(), accel.GetKeyCode(), item.GetId())
+            for item, accel in _shortcutItems(menubar)
+        ]
+    )
 
 
 def keyOf(evt):
@@ -80,6 +103,7 @@ class ShortcutRouter:
         self.mainOnly = set(mainOnly)
         self.app = wx.GetApp()
         self.app.Bind(wx.EVT_CHAR_HOOK, self.onCharHook)
+        self._acceleratorsOff = False
         frame.Bind(wx.EVT_WINDOW_DESTROY, self.onFrameDestroy)
 
     # ----
@@ -95,6 +119,11 @@ class ShortcutRouter:
 
     def onCharHook(self, evt):
         """Run the command of a shortcut, or let the key go on."""
+
+        if self.isAltGrTyping(evt):
+            self.suspendMenuAccelerators()
+            evt.Skip()
+            return
 
         command = self.commandFor(evt)
         if command is None:
@@ -124,12 +153,7 @@ class ShortcutRouter:
             return None
 
         # AltGr is Ctrl+Alt on Windows: it types letters such as Polish ą
-        if (
-            ALTGR_IS_CTRL_ALT
-            and _isTextField(window)
-            and key[0] & wx.MOD_ALT
-            and key[0] & wx.MOD_CONTROL
-        ):
+        if self.isAltGrTyping(evt):
             return None
 
         if key in self.extra:
@@ -143,6 +167,51 @@ class ShortcutRouter:
         if owner is not frame and command in self.mainOnly:
             return None
         return command, item
+
+    # ----
+
+    def isAltGrTyping(self, evt):
+        """Whether the key may be AltGr typing a letter into a text field."""
+
+        if not ALTGR_IS_CTRL_ALT:
+            return False
+        key = keyOf(evt)
+        window = evt.GetEventObject()
+        return bool(
+            key is not None
+            and key[0] & wx.MOD_ALT
+            and key[0] & wx.MOD_CONTROL
+            and isinstance(window, wx.Window)
+            and _isTextField(window)
+        )
+
+    # ----
+
+    def suspendMenuAccelerators(self):
+        """Take the menu bar's shortcuts away until this key press is done.
+
+        Windows translates the key with the menu bar's accelerator table after
+        this hook and before the text field gets it; an empty table lets the
+        field have it. They come back once the queued messages are handled,
+        the character the key types among them.
+        """
+
+        menubar = self.frame.GetMenuBar() if self.frame else None
+        if menubar is None or self._acceleratorsOff:
+            return
+        self._acceleratorsOff = True
+        menubar.SetAcceleratorTable(wx.NullAcceleratorTable)
+        wx.CallAfter(self.restoreMenuAccelerators)
+
+    # ----
+
+    def restoreMenuAccelerators(self):
+        """Give the menu bar its shortcuts back."""
+
+        self._acceleratorsOff = False
+        menubar = self.frame.GetMenuBar() if self.frame else None
+        if menubar is not None:
+            menubar.SetAcceleratorTable(menuAccelerators(menubar))
 
     # ----
 
