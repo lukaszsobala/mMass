@@ -390,22 +390,46 @@ class document:
     def _signature(self):
         return {key: history.signature() for key, history in self._histories.items()}
 
-    def _alterHistory(self, change):
+    def _alterHistory(self, change, keys=None, clean=None):
         """Run change, which forgets steps; keep the dirty state true to it.
 
-        A clean document stays clean (its content does not change). One with
-        unsaved changes can no longer be made clean by undoing them, once
-        steps it would need are altered.
+        A clean document stays clean (forgetting steps does not change its
+        content). One with unsaved changes can no longer be made clean by
+        undoing them, once steps it would need are altered. keys limits this
+        to the histories named (the others are changed by the caller), and
+        clean says whether the document was clean before the caller began.
         """
 
-        clean = not self.dirty
-        before = self._signature()
+        def watched():
+            return {
+                key: history.signature()
+                for key, history in self._histories.items()
+                if keys is None or key in keys
+            }
+
+        if clean is None:
+            clean = not self.dirty
+        before = watched()
         result = change()
         if clean:
-            self._savedPosition = self._position()
-        elif self._signature() != before:
+            position = self._position()
+            saved = self._savedPosition
+            for key in set(position) | set(saved):
+                if keys is not None and key not in keys:
+                    continue
+                if key in position:
+                    saved[key] = position[key]
+                else:
+                    saved.pop(key, None)
+        elif watched() != before:
             self._unsaved = True
         return result
+
+    def _cannotUndo(self):
+        """The edit about to be made leaves no undo step: only saving makes
+        the document clean again, whatever is undone meanwhile."""
+
+        self._unsaved = True
 
     # ----
 
@@ -589,6 +613,7 @@ class document:
         items = undo.normalizeItems(items)
         if not items:
             self.clearHistory()
+            self._cannotUndo()
             return
 
         history = self.history()
@@ -603,19 +628,20 @@ class document:
                 return
         step = undo.Step(label, items, self._takeState(items, history), whole)
 
-        # the difference labels of every scan are stored together, so the
-        # other scans' copies are out of date now
-        def record():
-            history.record(step)
-            if "rulers" in items:
-                for other in self._histories.values():
-                    if other is not history:
-                        other.strip(("rulers",))
+        clean = not self.dirty
+        history.record(step)
 
-        if "rulers" in items and len(self._histories) > 1:
-            self._alterHistory(record)
-        else:
-            record()
+        # the difference labels of every scan are stored together, so the
+        # other scans' copies are out of date now; the new step itself is not
+        # where the document was saved
+        if "rulers" in items:
+            others = [key for key, other in self._histories.items() if other is not history]
+
+            def strip():
+                for key in others:
+                    self._histories[key].strip(("rulers",))
+
+            self._alterHistory(strip, keys=others, clean=clean)
         undo.trim(history, *undoLimits())
 
     # ----
@@ -656,6 +682,7 @@ class document:
         history = self._histories.get(self.shownScanKey())
         if history is not None:
             self._alterHistory(lambda: history.strip(undo.normalizeItems(items)))
+        self._cannotUndo()
 
     # ----
 
@@ -673,6 +700,7 @@ class document:
                 self._histories.pop(other).clear()
 
         self._alterHistory(forget)
+        self._cannotUndo()
 
     # ----
 

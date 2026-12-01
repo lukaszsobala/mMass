@@ -217,3 +217,15 @@ def test_the_suggested_reading_of_text_follows_its_length(tmp_path):
     assert mspy.guessDataType(str(short)) == "peaklist"
     assert mspy.guessDataType(str(long)) == "profile"
     assert mspy.guessDataType(str(tmp_path / "missing.txt")) == "profile"
+
+
+@pytest.mark.parametrize("ending", ["\n", "\r\n", "\r"])
+def test_lines_are_counted_as_the_reader_reads_them(tmp_path, ending):
+    # a last line without its end counts too
+    rows = ["%d 1" % (100 + i) for i in range(mspy.parser_xy.PEAKLIST_LINES)]
+    path = tmp_path / "spectrum.txt"
+    path.write_bytes(ending.join(rows).encode())
+
+    assert mspy.guessDataType(str(path)) == "profile"
+    path.write_bytes(ending.join(rows[:-1]).encode())
+    assert mspy.guessDataType(str(path)) == "peaklist"

@@ -49,19 +49,27 @@ def guessDataType(path):
     """"peaklist" or "profile": which a text file more likely holds.
 
     Text says nothing about it, so this only counts the lines, cheaply; the
-    user is asked, and this is the suggested answer.
+    user is asked, and this is the suggested answer. Lines end in LF, CRLF or
+    CR alone, as parseXYText reads them, and a last line may have no end.
     """
 
     try:
         with open(path, "rb") as document:
-            lines = 0
+            lf = cr = 0
+            last = b""
             for block in iter(lambda: document.read(1 << 20), b""):
-                lines += block.count(b"\n")
-                if lines >= PEAKLIST_LINES:
+                lf += block.count(b"\n")
+                cr += block.count(b"\r")
+                # the last byte that is not a zero of UTF-16
+                text = block.rstrip(b"\x00")
+                if text:
+                    last = text[-1:]
+                if max(lf, cr) >= PEAKLIST_LINES:
                     return "profile"
     except OSError:
         return "profile"
-    return "peaklist"
+    lines = max(lf, cr) + (1 if last and last not in b"\r\n" else 0)
+    return "profile" if lines >= PEAKLIST_LINES else "peaklist"
 
 
 def decodeText(raw):

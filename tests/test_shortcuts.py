@@ -545,14 +545,46 @@ def test_a_pause_starts_a_new_step(typing, monkeypatch):
     assert history.undo(field) and field.GetValue() == "12"
 
 
-def test_a_change_not_typed_is_a_step_of_its_own(typing):
-    # a paste with the mouse, or a value mMass sets
+def test_a_value_mmass_sets_starts_the_history_afresh(typing):
+    # another document shown in the panel: undo must not write the text of
+    # the last one into it
+    history, field = typing
+    _type(history, field, "sample A")
+    field.ChangeValue("sample B")
+
+    assert not history.undo(field)
+    assert field.GetValue() == "sample B"
+
+    _type(history, field, "2")
+    assert history.undo(field) and field.GetValue() == "sample B"
+    assert not history.undo(field)
+
+
+def test_moving_the_caret_ends_the_word(typing):
     history, field = typing
     _type(history, field, "abc")
-    field.ChangeValue("abcXYZ")
+    field.SetInsertionPoint(0)  # a click before "a"
+    _type(history, field, "x")
 
+    assert field.GetValue() == "xabc"
     assert history.undo(field) and field.GetValue() == "abc"
-    assert history.undo(field) and field.GetValue() == ""
+
+
+def test_cancel_is_only_for_the_file_asked_about(main):
+    from gui import dlg_text_data, images
+
+    if "iconDlg" not in images.lib:
+        images.loadImages()
+    frame = main[0]
+    for button, choice, forOthers in (
+        (wx.ID_CANCEL, None, False),
+        (dlg_text_data.ID_PEAKLIST, "peaklist", True),
+    ):
+        dlg = dlg_text_data.dlgTextData(frame, "/data/peaks.csv", "peaklist", others=3)
+        dlg.EndModal = lambda code: None
+        dlg.onButton(wx.CommandEvent(wx.wxEVT_BUTTON, button))
+        assert (dlg.choice, dlg.forOthers) == (choice, forOthers)
+        dlg.Destroy()
 
 
 def test_typing_after_undo_drops_the_redo(typing):

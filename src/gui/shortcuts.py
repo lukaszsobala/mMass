@@ -191,10 +191,12 @@ class TypingHistory:
     The router shows every key in a text field to beforeKey, before the
     field gets it, and the field's new text is read once the key is handled.
     Typing a word, or deleting characters one after another, is one step; a
-    space starts a new one, as does a pause. A change made otherwise (a paste
-    with the mouse, a value mMass sets) is found at the next key and is a
-    step of its own. A field with typingHistory = False is left alone (the
-    sequence editor, whose text is drawn from its sequence).
+    space starts a new one, as does a pause or moving the caret. A change
+    made otherwise (a value mMass sets, as when another document is shown;
+    a paste with the mouse) is found at the next key and starts the history
+    afresh: undone, an older text could be written into another document. A
+    field with typingHistory = False is left alone (the sequence editor,
+    whose text is drawn from its sequence).
     """
 
     LIMIT = 100  # steps kept per field
@@ -233,12 +235,15 @@ class TypingHistory:
         self.fields.pop(evt.GetEventObject(), None)
 
     def _sync(self, field, typing):
-        """Take a change made other than by typing as a step of its own."""
+        """Start afresh after a change made other than by typing; end the
+        word when the caret was moved (with the mouse)."""
 
         state = self._state(field)
         if state[0] != typing.last[0]:
-            self._push(typing, typing.last)
+            del typing.undo[:]
             del typing.redo[:]
+            typing.kind = None
+        elif state[1] != typing.last[1]:
             typing.kind = None
         typing.last = state
 

@@ -655,3 +655,47 @@ def test_no_step_has_the_position_of_an_empty_history():
     # change at all: a document typed into stayed clean
     assert undo.History().position() == 0
     assert undo.Step("Edit", ("info",), {}).serial > 0
+
+
+def test_an_edit_without_a_step_stays_unsaved_past_undoing_others():
+    # saved, a difference label added, then a sequence edited (no step):
+    # undoing the label must not make the edit look saved
+    document = _document()
+    document.dirty = False
+    _addRuler(document, 401.0, None)
+    document.dirty = True
+    document.forgetSteps(("sequences", "notations"))
+    document.dirty = True
+
+    document.restore()
+
+    assert document.dirty
+
+
+def test_steps_forgotten_for_other_scans_keep_the_edit_unsaved():
+    document = _run()
+    document.dirty = False
+    _addPeak(document, 401.0)
+    document.forgetOtherScans()  # an edit made to all scans
+    document.dirty = True
+
+    document.restore()
+
+    assert document.dirty
+
+
+def test_a_new_label_step_is_not_where_the_document_was_saved():
+    # labels of every scan are stored together: adding one alters the other
+    # scans' histories, but undoing it brings back the saved document
+    document = _run()
+    _addRuler(document, 401.0, 1)
+    document.showScan(2, document.scanCache[2])
+    _addPeak(document, 405.0)
+    document.dirty = False
+
+    _addRuler(document, 406.0, 2)
+    document.dirty = True
+    assert document.dirty
+    document.restore()
+
+    assert not document.dirty
