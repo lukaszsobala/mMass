@@ -15,7 +15,15 @@ Windows reports AltGr as Ctrl+Alt, and translates a menu shortcut before the
 focused control sees the key: AltGr+L, a Polish ł, typed into a text field ran
 Ctrl+Alt+L (Hide Labels). The router sees such a key before that translation
 and takes the menu bar's shortcuts away for just that key press.
+
+Undo and Redo (Ctrl+Z, Ctrl+Y or Ctrl+Shift+Z) in a text field undo the
+typing, not the document's processing: the router has the field do it. GTK 3
+fields cannot undo, so there mMass keeps their typing history itself
+(TypingHistory). On macOS the menu bar takes Cmd keys before the router, so
+the menu commands ask textFieldOf.
 """
+
+import time
 
 import wx
 
@@ -26,6 +34,17 @@ FUNCTION_KEYS = range(wx.WXK_F1, wx.WXK_F24 + 1)
 
 # Windows reports AltGr as Ctrl+Alt (GTK and macOS have a key of its own)
 ALTGR_IS_CTRL_ALT = wx.Platform == "__WXMSW__"
+
+# what these keys do in a text field, whatever the menus say
+TEXT_KEYS = {
+    (wx.MOD_CONTROL, ord("Z")): "Undo",
+    (wx.MOD_CONTROL, ord("Y")): "Redo",
+    (wx.MOD_CONTROL | wx.MOD_SHIFT, ord("Z")): "Redo",
+}
+
+# GTK 3 text fields have no undo of their own (wxGTK's CanUndo is always
+# False); Windows and macOS fields have
+KEEP_TYPING_HISTORY = wx.Platform == "__WXGTK__"
 
 
 def _shortcutItems(menubar):
@@ -121,6 +140,241 @@ def _toolWindow(frame, window):
     return window
 
 
+def textFieldOf(evt):
+    """The focused text field a menu command is meant for on macOS, or None.
+
+    The one menu bar handles Cmd+Z itself there, also while the user types in
+    a field; elsewhere the router gives the field its keys, and a menu chosen
+    with the mouse acts on the document.
+    """
+
+    if wx.Platform != "__WXMAC__" or evt is None:
+        return None
+    if isinstance(evt.GetEventObject(), wx.Window):
+        return None
+    window = wx.Window.FindFocus()
+    return window if window is not None and _isTextField(window) else None
+
+
+def editTextField(field, action):
+    """Have a text field undo or redo ("Undo", "Redo") if it can."""
+
+    if KEEP_TYPING_HISTORY and typingHistory.keeps(field):
+        done = typingHistory.undo(field) if action == "Undo" else typingHistory.redo(field)
+        if not done:
+            wx.Bell()
+        return
+
+    can = getattr(field, "Can" + action, None)
+    do = getattr(field, action, None)
+    if can is not None and do is not None and can():
+        do()
+    else:
+        wx.Bell()
+
+
+class _Typing:
+    """The typing history of one text field."""
+
+    def __init__(self, state):
+        self.undo = []  # earlier (value, insertion point), the last undone next
+        self.redo = []
+        self.last = state  # as the field was after the last key seen
+        self.kind = None  # what the last key did, to join a word into one step
+        self.time = 0.0
+        self.pending = False  # a key whose effect is not recorded yet
+
+
+class TypingHistory:
+    """Undo and redo of what was typed into text fields that cannot do it.
+
+    The router shows every key in a text field to beforeKey, before the
+    field gets it, and the field's new text is read once the key is handled.
+    Typing a word, or deleting characters one after another, is one step; a
+    space starts a new one, as does a pause or moving the caret. A change
+    made otherwise (a value mMass sets, as when another document is shown;
+    a paste with the mouse) is found at the next key and starts the history
+    afresh: undone, an older text could be written into another document. A
+    field with typingHistory = False is left alone (the sequence editor,
+    whose text is drawn from its sequence).
+    """
+
+    LIMIT = 100  # steps kept per field
+    PAUSE = 2.0  # seconds after which typing starts a new step
+
+    def __init__(self):
+        self.fields = {}
+
+    # ----
+
+    def keeps(self, window):
+        """Whether window is a text field this history serves."""
+
+        return (
+            isinstance(window, wx.TextEntry)
+            and window.IsEditable()
+            and getattr(window, "typingHistory", True)
+        )
+
+    # ----
+
+    def restart(self, field):
+        """Start the history of field afresh from its text, as when it shows
+        another document: nothing typed before is undone into it, also when
+        its text is the same, and a key not yet recorded is dropped."""
+
+        typing = self.fields.get(field)
+        if typing is not None:
+            del typing.undo[:]
+            del typing.redo[:]
+            typing.last = self._state(field)
+            typing.kind = None
+            typing.pending = False
+
+    # ----
+
+    def _state(self, field):
+        return (field.GetValue(), field.GetInsertionPoint())
+
+    def _typing(self, field):
+        """The history of field, started (and dropped with it) if new."""
+
+        typing = self.fields.get(field)
+        if typing is None:
+            typing = self.fields[field] = _Typing(self._state(field))
+            field.Bind(wx.EVT_WINDOW_DESTROY, self._onDestroy)
+        return typing
+
+    def _onDestroy(self, evt):
+        evt.Skip()
+        self.fields.pop(evt.GetEventObject(), None)
+
+    def _sync(self, field, typing):
+        """Start afresh after a change made other than by typing; end the
+        word when the caret was moved (with the mouse)."""
+
+        state = self._state(field)
+        if state[0] != typing.last[0]:
+            del typing.undo[:]
+            del typing.redo[:]
+            typing.kind = None
+        elif state[1] != typing.last[1]:
+            typing.kind = None
+        typing.last = state
+
+    def _push(self, typing, state):
+        typing.undo.append(state)
+        del typing.undo[: -self.LIMIT]
+
+    # ----
+
+    def beforeKey(self, evt):
+        """See a key before the text field gets it."""
+
+        field = evt.GetEventObject()
+        if not self.keeps(field):
+            return
+        typing = self._typing(field)
+
+        # keys typed quickly come before the idle time that records them:
+        # the field has handled the last one by now
+        if typing.pending:
+            self.afterKey(field)
+
+        self._sync(field, typing)
+        typing.pending = True
+        wx.CallAfter(self.afterKey, field)
+
+    def afterKey(self, field):
+        """Record what the key did to the field's text."""
+
+        typing = self.fields.get(field)
+        if typing is None or not typing.pending or not field:
+            return
+        typing.pending = False
+
+        state = self._state(field)
+        last = typing.last
+        typing.last = state
+        if state[0] == last[0]:
+            # a key that moves the caret ends the word
+            if state[1] != last[1]:
+                typing.kind = None
+            return
+
+        # one character typed or deleted next to the last one joins its
+        # step; a space starts the step of the next word
+        now = time.monotonic()
+        grown = len(state[0]) - len(last[0])
+        space = False
+        if grown == 1:
+            kind = "type"
+            space = state[0][state[1] - 1 : state[1]].isspace()
+        elif grown == -1:
+            kind = "delete"
+        else:
+            kind = None
+        joins = (
+            kind is not None
+            and not space
+            and kind == typing.kind
+            and now - typing.time < self.PAUSE
+            and abs(state[1] - last[1]) <= 1
+        )
+        if not joins:
+            self._push(typing, last)
+        del typing.redo[:]
+        typing.kind = kind
+        typing.time = now
+
+    # ----
+
+    def undo(self, field):
+        """Put field back as it was before the last step; False if none."""
+
+        typing = self._typing(field)
+        if typing.pending:
+            self.afterKey(field)
+        self._sync(field, typing)
+        if not typing.undo:
+            return False
+        typing.redo.append(typing.last)
+        self._show(field, typing, typing.undo.pop())
+        return True
+
+    def redo(self, field):
+        """Do again the last step undone; False if none."""
+
+        typing = self._typing(field)
+        if typing.pending:
+            self.afterKey(field)
+        self._sync(field, typing)
+        if not typing.redo:
+            return False
+        self._push(typing, typing.last)
+        self._show(field, typing, typing.redo.pop())
+        return True
+
+    def _show(self, field, typing, state):
+        # SetValue, not ChangeValue: the panel recalculates as for typing
+        field.SetValue(state[0])
+        field.SetInsertionPoint(min(state[1], len(state[0])))
+        typing.last = self._state(field)
+        typing.kind = None
+
+
+typingHistory = TypingHistory()
+
+
+def restartTyping(*fields):
+    """Start the typing history of fields afresh: they show another document
+    (or sequence) now, whose text must never get the last one's back."""
+
+    if KEEP_TYPING_HISTORY:
+        for field in fields:
+            typingHistory.restart(field)
+
+
 def _isTextField(window):
     """Whether window is a field the user types text into."""
 
@@ -137,7 +391,8 @@ class ShortcutRouter:
 
     toolCommands are the ids of menu commands that act on the tool window
     they come from (Close): from there they run even while the main window
-    has them disabled. onFront is called whenever another window comes to
+    has them disabled. In a text field, the keys of TEXT_KEYS undo and redo
+    the typing, wherever the field is. onFront is called whenever another window comes to
     the front, so the main window can enable them in its menu bar, which on
     macOS also serves the tool windows and handles Cmd keys itself.
     """
@@ -186,11 +441,31 @@ class ShortcutRouter:
             evt.Skip()
             return
 
+        # a text field undoes its own typing; the key goes no further, as a
+        # GTK 3 field would leave it to the menu bar
+        window = evt.GetEventObject()
+        action = self.textActionFor(evt)
+        if action is not None:
+            editTextField(window, action)
+            return
+        if KEEP_TYPING_HISTORY:
+            typingHistory.beforeKey(evt)
+
         command = self.commandFor(evt)
         if command is None:
             evt.Skip()
             return
-        self.run(*command, source=evt.GetEventObject())
+        self.run(*command, source=window)
+
+    # ----
+
+    def textActionFor(self, evt):
+        """"Undo" or "Redo" for such a key in a text field, else None."""
+
+        window = evt.GetEventObject()
+        if not isinstance(window, wx.Window) or not _isTextField(window):
+            return None
+        return TEXT_KEYS.get(keyOf(evt))
 
     # ----
 

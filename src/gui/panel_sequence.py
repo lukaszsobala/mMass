@@ -24,6 +24,7 @@ from typing import Any
 from .ids import *
 from . import mwx
 from . import images
+from . import shortcuts
 from . import config
 from . import libs
 from .mixins import MakeModalMixin
@@ -1617,16 +1618,26 @@ class panelSequence(wx.Frame, MakeModalMixin):
     def onSequenceTitle(self, evt):
         """Update sequence title."""
 
+        # one run of typing is one step
+        document = self.sequenceDocument()
+        if document is not None:
+            document.backup(("sequences",), label="Sequence Title", coalesce=True)
         self.currentSequence.title = self.sequenceTitle_value.GetValue()
         self.parent.onDocumentChanged(items=("seqtitle"))
+        self.parent.onTypingChanged(document)
 
     # ----
 
     def onSequenceAccession(self, evt):
         """Update sequence accession number."""
 
+        # one run of typing is one step
+        document = self.sequenceDocument()
+        if document is not None:
+            document.backup(("sequences",), label="Sequence Accession", coalesce=True)
         self.currentSequence.accession = self.sequenceAccession_value.GetValue()
         self.parent.onDocumentChanged(items=("seqaccession"))
+        self.parent.onTypingChanged(document)
 
     # ----
 
@@ -2381,6 +2392,9 @@ class panelSequence(wx.Frame, MakeModalMixin):
             self.sequenceCyclic_check.SetValue(self.currentSequence.cyclic)
             self.sequenceTitle_value.ChangeValue(self.currentSequence.title)
             self.sequenceAccession_value.ChangeValue(self.currentSequence.accession)
+
+        # undo in a field must not bring back what was typed for another one
+        shortcuts.restartTyping(self.sequenceTitle_value, self.sequenceAccession_value)
 
         # select editor
         if (
@@ -3633,6 +3647,9 @@ class sequenceCanvas(wx.TextCtrl):
                 self._aminoacids.append(abbr)
 
         # set events
+        # its text is drawn from the sequence: Ctrl+Z must not put back text
+        self.typingHistory = False
+
         self.Bind(wx.EVT_KEY_DOWN, self._onKey)
         self.Bind(
             wx.EVT_RIGHT_DOWN, self._onRMU

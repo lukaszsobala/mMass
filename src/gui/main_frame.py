@@ -86,6 +86,7 @@ from .dlg_differences_editor import dlgDifferencesEditor
 
 from .dlg_error import dlgError
 from .dlg_missing_documents import dlgMissingDocuments
+from .dlg_text_data import dlgTextData
 from .dlg_select_scans import dlgSelectScans
 from .dlg_select_sequences import dlgSelectSequences
 
@@ -205,6 +206,10 @@ class mainFrame(wx.Frame):
 
         self.processingDocumentQueue = False
         self.tmpDocumentQueue = []
+
+        # profile or peak list, for the rest of the text files being opened
+        # together (see askTextData); False while not decided
+        self.tmpTextData = False
 
         # batched document loading (see beginBatchDocumentLoad)
         self.batchDocumentLoad = 0
@@ -1781,21 +1786,42 @@ class mainFrame(wx.Frame):
 
     # ----
 
+    def onTypingChanged(self, document):
+        """After typing into a field of the document: typing typed back (or
+        undone in its field) leaves nothing to undo, nor to save."""
+
+        if document is None or not document.dropUnchangedStep():
+            return
+        if document in self.documents:
+            self.documentsPanel.updateDocumentTitle(self.documents.index(document))
+        self.updateAppTitle()
+        self.updateControls()
+
+    # ----
+
+    def updateAppTitle(self, document=False):
+        """Show the document (by default the current one) in the window title,
+        with * while it has unsaved changes."""
+
+        if document is False:
+            document = (
+                self.documents[self.currentDocument]
+                if self.currentDocument is not None
+                else None
+            )
+        if document is None:
+            self.SetTitle("mMass")
+        else:
+            self.SetTitle("mMass - %s%s" % (document.title, " *" if document.dirty else ""))
+
+    # ----
+
     def onDocumentSelected(self, docIndex):
         """Set current document."""
 
         # get document and application title
-        if docIndex is not None:
-            docData = self.documents[docIndex]
-            title = "mMass - %s" % (docData.title)
-            if docData.dirty:
-                title += " *"
-        else:
-            docData = None
-            title = "mMass"
-
-        # update app title
-        self.SetTitle(title)
+        docData = self.documents[docIndex] if docIndex is not None else None
+        self.updateAppTitle(docData)
 
         # update panels
         if docIndex != self.currentDocument:
@@ -1931,8 +1957,12 @@ class mainFrame(wx.Frame):
 
     # ----
 
-    def onDocumentChanged(self, items=()):
-        """Document content has changed."""
+    def onDocumentChanged(self, items=(), edited=True):
+        """Document content has changed.
+
+        edited is False when an undo or redo changed it: the document is then
+        as clean or as dirty as its undo history says.
+        """
 
         # check selection
         if self.currentDocument is None:
@@ -2058,20 +2088,16 @@ class mainFrame(wx.Frame):
             if self.spectrumSimilarityPanel:
                 self.spectrumSimilarityPanel.setData(self.documents)
 
-        # an edited sequence must not come back by undoing an older step; steps
-        # storing sequences also hold their titles and accessions
+        # an edited sequence must not come back by undoing an older step
+        document = self.documents[self.currentDocument]
         if "sequence" in items:
-            self.documents[self.currentDocument].forgetSteps(("sequences", "notations"))
-        elif "seqtitle" in items or "seqaccession" in items:
-            self.documents[self.currentDocument].forgetSteps(("sequences",))
+            document.forgetSteps(("sequences", "notations"))
 
         # set document status
-        self.documents[self.currentDocument].dirty = True
+        if edited:
+            document.dirty = True
         self.documentsPanel.updateDocumentTitle(self.currentDocument)
-
-        # update app title
-        title = "mMass - %s *" % (self.documents[self.currentDocument].title)
-        self.SetTitle(title)
+        self.updateAppTitle()
 
         # update controls
         self.updateControls()
@@ -2177,8 +2203,7 @@ class mainFrame(wx.Frame):
             self.updateNotationMarks(refresh=False)
 
             # update app title
-            title = "mMass - %s *" % (self.documents[self.currentDocument].title)
-            self.SetTitle(title)
+            self.updateAppTitle()
 
             # update controls
             self.updateControls()
@@ -2841,6 +2866,10 @@ class mainFrame(wx.Frame):
             if document.islcms() and document.lastScanID() is not None:
                 entry["scan"] = str(document.lastScanID())
 
+            # a text file opened as a peak list reopens as one
+            if document.format == "XY" and not document.spectrum.hasprofile():
+                entry["data"] = "peaklist"
+
             entries.append(entry)
 
         # nothing left to store
@@ -3010,7 +3039,10 @@ class mainFrame(wx.Frame):
                 before = len(self.documents)
                 progress = (index + 1, total) if batch else None
                 self.importDocument(
-                    path=entry["path"], progress=progress, recent=False
+                    path=entry["path"],
+                    progress=progress,
+                    recent=False,
+                    textData=entry.get("data") or "profile",
                 )
                 for docIndex in range(before, len(self.documents)):
                     restored.append((docIndex, entry))
@@ -3879,6 +3911,12 @@ class mainFrame(wx.Frame):
     def onToolsUndo(self, evt):
         """Undo last operation."""
 
+        # Cmd+Z in a text field on macOS undoes the typing
+        field = shortcuts.textFieldOf(evt)
+        if field is not None:
+            shortcuts.editTextField(field, "Undo")
+            return
+
         # check document
         if self.currentDocument is None:
             wx.Bell()
@@ -3911,7 +3949,7 @@ class mainFrame(wx.Frame):
             self.currentSequence = None
             if self.sequencePanel:
                 self.sequencePanel.setData(None)
-        self.onDocumentChanged(items=items)
+        self.onDocumentChanged(items=items, edited=False)
         if "info" in items and self.documentInfoPanel:
             self.documentInfoPanel.setData(self.documents[self.currentDocument])
 
@@ -3919,6 +3957,12 @@ class mainFrame(wx.Frame):
 
     def onToolsRedo(self, evt):
         """Redo last undone operation."""
+
+        # Cmd+Y in a text field on macOS redoes the typing
+        field = shortcuts.textFieldOf(evt)
+        if field is not None:
+            shortcuts.editTextField(field, "Redo")
+            return
 
         # check document
         if self.currentDocument is None:
@@ -5661,15 +5705,18 @@ class mainFrame(wx.Frame):
             if batch:
                 self.endBatchDocumentLoad()
             self.processingDocumentQueue = False
+            self.tmpTextData = False
 
     # ----
 
-    def importDocument(self, path, progress=None, recent=True):
+    def importDocument(self, path, progress=None, recent=True, textData=None):
         """Open document.
 
         progress is an optional (index, total) pair used to show which file of
         a multi-file batch is being read. recent=False keeps the document out
         of Open Recent (one of a session's documents: the session goes there).
+        textData is "profile" or "peaklist" for a text file; the user is asked
+        when it is None.
         """
 
         # remove path from queue
@@ -5715,6 +5762,12 @@ class mainFrame(wx.Frame):
         if docType == "FASTA":
             self.onSequenceImport(path=path)
             return
+
+        # text says nothing of being a profile or a peak list
+        if docType == "XY" and textData is None:
+            textData = self.askTextData(path)
+            if textData is None:
+                return
 
         # select scans from multiscan documents
         scans = [None]
@@ -5766,7 +5819,12 @@ class mainFrame(wx.Frame):
                 # load document
                 process = threading.Thread(
                     target=self.runDocumentParser,
-                    kwargs={"path": path, "docType": docType, "scan": scan},
+                    kwargs={
+                        "path": path,
+                        "docType": docType,
+                        "scan": scan,
+                        "dataType": textData,
+                    },
                 )
                 process.start()
                 self.waitForParser(process, gauge)
@@ -5802,12 +5860,12 @@ class mainFrame(wx.Frame):
 
     # ----
 
-    def runDocumentParser(self, path, docType, scan=None):
+    def runDocumentParser(self, path, docType, scan=None, dataType=None):
         """Load spectrum document."""
 
         # a worker thread: keep why it failed for the message the GUI shows
         try:
-            document = doc.readDocument(path, docType, scan)
+            document = doc.readDocument(path, docType, scan, dataType)
         except Exception as exc:
             traceback.print_exc()
             self.tmpParserError = doc.readErrorMessage(exc)
@@ -5958,6 +6016,34 @@ class mainFrame(wx.Frame):
             return False
 
         return True
+
+    # ----
+
+    def askTextData(self, path):
+        """Ask whether a text file is a profile or a peak list.
+
+        Returns "profile", "peaklist" or None (not to be opened). An answer
+        given for the other text files in the queue is used without asking.
+        """
+
+        if self.tmpTextData is not False:
+            return self.tmpTextData
+
+        others = sum(
+            1
+            for queued in self.tmpDocumentQueue
+            if queued != path and self.getDocumentType(queued) == "XY"
+        )
+
+        # the batch gauge is modal and stays on top, so it must go first
+        self.closeBatchGauge()
+        dlg = dlgTextData(self, path, mspy.guessDataType(path), others)
+        dlg.ShowModal()
+        choice = dlg.choice
+        if dlg.forOthers:
+            self.tmpTextData = choice
+        dlg.Destroy()
+        return choice
 
     # ----
 

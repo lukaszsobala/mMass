@@ -190,3 +190,20 @@ def test_resolve_keeps_extra_entry_keys(tmp_path):
 
     assert not missing
     assert found[0]["sessionIndex"] == 3
+
+
+def test_a_text_peak_list_reopens_as_one():
+    data = session.makeSession(
+        documents=[
+            _entry("/data/peaks.csv", data="peaklist"),
+            _entry("/data/profile.csv"),
+        ]
+    )
+
+    xml = session.makeSessionXML(data)
+    peaks, profile = session.parseSessionXML(xml)["documents"]
+
+    assert xml.count('data="peaklist"') == 1
+    assert peaks["data"] == "peaklist"
+    # text documents of older sessions were all read as profiles
+    assert profile["data"] == "profile"

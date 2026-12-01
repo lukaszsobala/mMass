@@ -63,7 +63,8 @@ SHARED_PROFILE_CANDIDATES = 4
 PICKLE_SIZE_FACTOR = 3
 
 # order the steps of all documents were recorded in
-_serials = itertools.count()
+# 0 is no step: the position of a history before any (History.position)
+_serials = itertools.count(1)
 
 # every history, for the shared memory budget
 _histories = weakref.WeakSet()
@@ -169,6 +170,9 @@ class History:
     def __init__(self):
         self.undoSteps = []
         self.redoSteps = []
+        # serial of the newest step dropped from the bottom of undoSteps: the
+        # state the history reaches with no undo step left (see position)
+        self.baseSerial = 0
         # the last step recorded and the redo steps it replaced, until anything
         # else happens to the history (see discardLast)
         self._replaced = None
@@ -181,6 +185,30 @@ class History:
         del self.undoSteps[:]
         del self.redoSteps[:]
         self._replaced = None
+        self.baseSerial = 0
+
+    def position(self):
+        """Which state the document is in, as far as this history knows: the
+        serial of the step that made it (kept through undo and redo), or of
+        the step before all those kept."""
+
+        return self.undoSteps[-1].serial if self.undoSteps else self.baseSerial
+
+    def signature(self):
+        """What the steps are, to tell whether something altered them."""
+
+        return (
+            self.baseSerial,
+            tuple((step.serial, step.items) for step in self.undoSteps),
+            tuple((step.serial, step.items) for step in self.redoSteps),
+        )
+
+    def dropBottom(self, count):
+        """Drop the oldest count undo steps."""
+
+        if count > 0:
+            self.baseSerial = self.undoSteps[count - 1].serial
+            del self.undoSteps[:count]
 
     def record(self, step):
         """Add a new step; it makes the steps undone before it unreachable."""
@@ -234,6 +262,8 @@ class History:
         """Drop the oldest step of undoSteps or redoSteps."""
 
         step = steps.pop(0)
+        if steps is self.undoSteps:
+            self.baseSerial = step.serial
         if self._replaced is not None and self._replaced[0] is step:
             self._replaced = None
 
@@ -288,7 +318,7 @@ def trim(current, maxSteps, maxBytes):
     maxSteps = max(1, int(maxSteps))
     for history in list(_histories):
         if len(history.undoSteps) > maxSteps:
-            del history.undoSteps[: len(history.undoSteps) - maxSteps]
+            history.dropBottom(len(history.undoSteps) - maxSteps)
         if len(history.redoSteps) > maxSteps:
             del history.redoSteps[: len(history.redoSteps) - maxSteps]
 

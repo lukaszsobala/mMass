@@ -40,6 +40,45 @@ class XYFormatError(ValueError):
     """Text that cannot be read as m/z and intensity columns."""
 
 
+# a text file of fewer lines is more likely a peak list than a profile, as
+# for MGF spectra (parser_mgf)
+PEAKLIST_LINES = 3000
+
+
+def guessDataType(path):
+    """"peaklist" or "profile": which a text file more likely holds.
+
+    Text says nothing about it, so this only counts the lines, cheaply; the
+    user is asked, and this is the suggested answer. Lines end in LF, CRLF or
+    CR alone, mixed too, as parseXYText reads them, and a last line may have
+    no end.
+    """
+
+    def pairs(data):
+        # CRLF, also in UTF-16 (0D 00 0A in either byte order)
+        return data.count(b"\r\n") + data.count(b"\r\x00\n")
+
+    try:
+        with open(path, "rb") as document:
+            breaks = 0
+            carry = b""  # the end of the last block, for a CRLF split by it
+            last = b""
+            for block in iter(lambda: document.read(1 << 20), b""):
+                breaks += block.count(b"\n") + block.count(b"\r")
+                breaks -= pairs(carry + block) - pairs(carry)
+                carry = block[-2:]
+                # the last byte that is not a zero of UTF-16
+                text = block.rstrip(b"\x00")
+                if text:
+                    last = text[-1:]
+                if breaks >= PEAKLIST_LINES:
+                    return "profile"
+    except OSError:
+        return "profile"
+    lines = breaks + (1 if last and last not in b"\r\n" else 0)
+    return "profile" if lines >= PEAKLIST_LINES else "peaklist"
+
+
 def decodeText(raw):
     """Text of a file in UTF-8 (with or without BOM), UTF-16 or Latin-1."""
 
@@ -191,7 +230,9 @@ class parseXY:
     def scan(self, dataType="continuous"):
         """Get spectrum from document.
 
-        Raises XYFormatError when the text holds no m/z and intensity columns.
+        dataType "peaklist" (or "discrete") reads the points as peaks, anything
+        else as a profile. Raises XYFormatError when the text holds no m/z and
+        intensity columns.
         """
 
         # parse file
@@ -223,7 +264,7 @@ class parseXY:
         """Make scan object from raw data."""
 
         # parse data as peaklist (discrete points)
-        if dataType == "discrete":
+        if dataType in ("peaklist", "discrete"):
             buff = []
             for point in scanData:
                 buff.append(obj_peak.peak(point[0], point[1]))

@@ -186,3 +186,74 @@ def test_mgf_loose_title_does_not_name_the_blocks(tmp_path):
     parser = _mgf(tmp_path, "TITLE=sample\n100 10\nBEGIN IONS\n150 5\nEND IONS\n")
 
     assert [meta["title"] for meta in _parsed(parser.scanlist()).values()] == ["sample", ""]
+
+
+# PROFILE OR PEAK LIST
+# --------------------
+
+
+def test_text_reads_as_a_peak_list_when_asked(tmp_path):
+    path = tmp_path / "peaks.csv"
+    path.write_text("m/z,intensity\n1000.5,200\n1500.25,300\n")
+    parser = mspy.parseXY(str(path))
+
+    peaks = parser.scan("peaklist")
+    assert not peaks.hasprofile()
+    assert [(p.mz, p.ai) for p in peaks.peaklist] == [(1000.5, 200.0), (1500.25, 300.0)]
+
+    # the older name of the same thing
+    assert len(parser.scan("discrete").peaklist) == 2
+
+    profile = parser.scan()
+    assert profile.hasprofile() and not profile.haspeaks()
+
+
+def test_the_suggested_reading_of_text_follows_its_length(tmp_path):
+    short = tmp_path / "short.txt"
+    short.write_text("".join("%d 1\n" % (100 + i) for i in range(10)))
+    long = tmp_path / "long.txt"
+    long.write_text("".join("%d 1\n" % (100 + i) for i in range(mspy.parser_xy.PEAKLIST_LINES)))
+
+    assert mspy.guessDataType(str(short)) == "peaklist"
+    assert mspy.guessDataType(str(long)) == "profile"
+    assert mspy.guessDataType(str(tmp_path / "missing.txt")) == "profile"
+
+
+@pytest.mark.parametrize("ending", ["\n", "\r\n", "\r"])
+def test_lines_are_counted_as_the_reader_reads_them(tmp_path, ending):
+    # a last line without its end counts too
+    rows = ["%d 1" % (100 + i) for i in range(mspy.parser_xy.PEAKLIST_LINES)]
+    path = tmp_path / "spectrum.txt"
+    path.write_bytes(ending.join(rows).encode())
+
+    assert mspy.guessDataType(str(path)) == "profile"
+    path.write_bytes(ending.join(rows[:-1]).encode())
+    assert mspy.guessDataType(str(path)) == "peaklist"
+
+
+def test_mixed_line_ends_are_all_counted(tmp_path):
+    path = tmp_path / "spectrum.txt"
+    half = mspy.parser_xy.PEAKLIST_LINES // 2
+    path.write_bytes(b"100 1\r" * half + b"100 1\n" * half)
+
+    assert mspy.guessDataType(str(path)) == "profile"
+
+
+def test_a_crlf_split_between_blocks_is_one_line_end(tmp_path):
+    # the file is read in blocks of 1 MiB; a CRLF across two must count once
+    lines = mspy.parser_xy.PEAKLIST_LINES - 1
+    row = b"100 1" + b" " * 395 + b"\r\n"
+    first = b"100 1" + b" " * ((1 << 20) - 1 - 5) + b"\r\n"
+    path = tmp_path / "spectrum.txt"
+    path.write_bytes(first + row * (lines - 1))
+    assert first.index(b"\r") == (1 << 20) - 1
+
+    assert mspy.guessDataType(str(path)) == "peaklist"
+
+
+def test_utf16_crlf_is_one_line_end(tmp_path):
+    rows = ["%d 1" % (100 + i) for i in range(mspy.parser_xy.PEAKLIST_LINES - 1)]
+    path = tmp_path / "spectrum.txt"
+    for encoding in ("utf-16-le", "utf-16-be"):
+        path.write_bytes(("\r\n".join(rows) + "\r\n").encode(encoding))
+        assert mspy.guessDataType(str(path)) == "peaklist"

@@ -21,6 +21,7 @@ import struct
 import base64
 import zlib
 import copy
+import pickle
 import xml.dom.minidom
 import os.path
 import re
@@ -335,6 +336,15 @@ class document:
         # is None while it is shown.
         self.combined: Any = None
 
+        # undo history of the spectrum shown, by shownScanKey(): every scan of
+        # an LC-MS run keeps its own
+        self._histories: dict[Any, undo.History] = {}
+
+        # unsaved changes (see dirty): where the undo histories were when the
+        # document was saved, and whether it was changed beyond them since
+        self._savedPosition: dict[Any, int] = {}
+        self._unsaved = False
+
         self.colour = (0, 0, 255)
         self.style = wx.SOLID  # type: ignore[attr-defined]
         self.dirty = False
@@ -342,9 +352,84 @@ class document:
         self.flipped = False
         self.offset = [0, 0]
 
-        # undo history of the spectrum shown, by shownScanKey(): every scan of
-        # an LC-MS run keeps its own
-        self._histories: dict[Any, undo.History] = {}
+    # ----
+
+    @property
+    def dirty(self):
+        """Whether the document has changes that are not saved.
+
+        It has when its undo histories are not where they were at the last
+        save -- undoing every change since makes it clean again -- or when it
+        was changed in a way they do not hold (an edit that cannot be undone,
+        or steps forgotten).
+        """
+
+        return self._unsaved or self._position() != self._savedPosition
+
+    @dirty.setter
+    def dirty(self, value):
+        """True after an edit, False once the document is saved as it is."""
+
+        if not value:
+            self._unsaved = False
+            self._savedPosition = self._position()
+        elif self._position() == self._savedPosition:
+            # changed, but no undo step tells: only saving makes it clean
+            self._unsaved = True
+
+    def _position(self):
+        """{history key: position} of the histories holding steps."""
+
+        position = {}
+        for key, history in self._histories.items():
+            serial = history.position()
+            if serial:
+                position[key] = serial
+        return position
+
+    def _signature(self):
+        return {key: history.signature() for key, history in self._histories.items()}
+
+    def _alterHistory(self, change, keys=None, clean=None):
+        """Run change, which forgets steps; keep the dirty state true to it.
+
+        A clean document stays clean (forgetting steps does not change its
+        content). One with unsaved changes can no longer be made clean by
+        undoing them, once steps it would need are altered. keys limits this
+        to the histories named (the others are changed by the caller), and
+        clean says whether the document was clean before the caller began.
+        """
+
+        def watched():
+            return {
+                key: history.signature()
+                for key, history in self._histories.items()
+                if keys is None or key in keys
+            }
+
+        if clean is None:
+            clean = not self.dirty
+        before = watched()
+        result = change()
+        if clean:
+            position = self._position()
+            saved = self._savedPosition
+            for key in set(position) | set(saved):
+                if keys is not None and key not in keys:
+                    continue
+                if key in position:
+                    saved[key] = position[key]
+                else:
+                    saved.pop(key, None)
+        elif watched() != before:
+            self._unsaved = True
+        return result
+
+    def _cannotUndo(self):
+        """The edit about to be made leaves no undo step: only saving makes
+        the document clean again, whatever is undone meanwhile."""
+
+        self._unsaved = True
 
     # ----
 
@@ -451,12 +536,16 @@ class document:
         history = self._histories.get(key)
         if history is None:
             return
-        if key == COMBINED_SCAN_ID or not self.islcms():
-            self._histories.pop(key).clear()
-        else:
-            history.strip(undo.DOCUMENT_ITEMS)
-            if not history:
-                del self._histories[key]
+
+        def leave():
+            if key == COMBINED_SCAN_ID or not self.islcms():
+                self._histories.pop(key).clear()
+            else:
+                history.strip(undo.DOCUMENT_ITEMS)
+                if not history:
+                    del self._histories[key]
+
+        self._alterHistory(leave)
 
     # ----
 
@@ -524,23 +613,35 @@ class document:
         items = undo.normalizeItems(items)
         if not items:
             self.clearHistory()
+            self._cannotUndo()
             return
 
         history = self.history()
         label = label or undo.defaultLabel(items)
-        if coalesce and history.undoSteps and not history.redoSteps:
+
+        # a run of typing is one step, but not across a save: undoing it
+        # must come back to the saved state
+        saved = self._position() == self._savedPosition
+        if coalesce and history.undoSteps and not history.redoSteps and not saved:
             last = history.undoSteps[-1]
             if last.items == items and last.label == label:
                 return
         step = undo.Step(label, items, self._takeState(items, history), whole)
+
+        clean = not self.dirty
         history.record(step)
 
         # the difference labels of every scan are stored together, so the
-        # other scans' copies are out of date now
+        # other scans' copies are out of date now; the new step itself is not
+        # where the document was saved
         if "rulers" in items:
-            for other in self._histories.values():
-                if other is not history:
-                    other.strip(("rulers",))
+            others = [key for key, other in self._histories.items() if other is not history]
+
+            def strip():
+                for key in others:
+                    self._histories[key].strip(("rulers",))
+
+            self._alterHistory(strip, keys=others, clean=clean)
         undo.trim(history, *undoLimits())
 
     # ----
@@ -557,14 +658,17 @@ class document:
     def clearHistory(self, allScans=False):
         """Forget the undo history of the spectrum shown, or of every scan."""
 
-        if allScans:
-            for history in self._histories.values():
-                history.clear()
-            self._histories.clear()
-        else:
-            history = self._histories.pop(self.shownScanKey(), None)
-            if history is not None:
-                history.clear()
+        def clear():
+            if allScans:
+                for history in self._histories.values():
+                    history.clear()
+                self._histories.clear()
+            else:
+                history = self._histories.pop(self.shownScanKey(), None)
+                if history is not None:
+                    history.clear()
+
+        self._alterHistory(clear)
 
     # ----
 
@@ -577,7 +681,8 @@ class document:
 
         history = self._histories.get(self.shownScanKey())
         if history is not None:
-            history.strip(undo.normalizeItems(items))
+            self._alterHistory(lambda: history.strip(undo.normalizeItems(items)))
+        self._cannotUndo()
 
     # ----
 
@@ -589,8 +694,13 @@ class document:
         """
 
         key = self.shownScanKey()
-        for other in [other for other in self._histories if other != key]:
-            self._histories.pop(other).clear()
+
+        def forget():
+            for other in [other for other in self._histories if other != key]:
+                self._histories.pop(other).clear()
+
+        self._alterHistory(forget)
+        self._cannotUndo()
 
     # ----
 
@@ -627,6 +737,33 @@ class document:
         self._putState(step.state)
         history.undoSteps.append(back)
         return step.items
+
+    # ----
+
+    def dropUnchangedStep(self):
+        """Forget the last step if what it records came to nothing.
+
+        Typing that was typed back (or undone in its field) leaves a step
+        whose state is the current one: undoing it would change nothing, and
+        it would keep the document from being clean. Not for the spectrum,
+        too large to compare. Returns whether the step was forgotten.
+        """
+
+        history = self._histories.get(self.shownScanKey())
+        if not history or not history.undoSteps:
+            return False
+        step = history.undoSteps[-1]
+        if "spectrum" in step.items:
+            return False
+        try:
+            same = pickle.dumps(step.state) == pickle.dumps(
+                self._takeState(step.items, history)
+            )
+        except Exception:
+            return False
+        if same:
+            history.discardLast()
+        return same
 
     # ----
 
@@ -717,9 +854,11 @@ class document:
         result = self.__class__.__new__(self.__class__)
         memo[id(self)] = result
         for name, value in self.__dict__.items():
-            if name != "_histories":
+            if name not in ("_histories", "_savedPosition", "_unsaved"):
                 setattr(result, name, copy.deepcopy(value, memo))
         result._histories = {}
+        result._savedPosition = {}
+        result._unsaved = self.dirty
         return result
 
     # ----
@@ -3120,12 +3259,14 @@ def readErrorMessage(exc):
 # ----
 
 
-def readDocument(path, docType, scan=None):
+def readDocument(path, docType, scan=None, dataType=None):
     """Read one spectrum document, or the given scan of a multiscan one.
 
-    Returns the document, or None if it cannot be read; a malformed text
-    file raises mspy.XYFormatError saying why (see readErrorMessage). Nothing
-    here touches the GUI, so it is safe to call from worker threads.
+    dataType "peaklist" reads a text file as a peak list; it is read as a
+    profile otherwise. Returns the document, or None if it cannot be read; a
+    malformed text file raises mspy.XYFormatError saying why (see
+    readErrorMessage). Nothing here touches the GUI, so it is safe to call
+    from worker threads.
     """
 
     # get data data
@@ -3134,7 +3275,7 @@ def readDocument(path, docType, scan=None):
         return parseMSD(path).getDocument() or None
     elif docType == "XY":
         parser = mspy.parseXY(path)
-        spectrum = parser.scan()
+        spectrum = parser.scan("peaklist" if dataType == "peaklist" else "profile")
     else:
         parser = makeScanParser(path, docType)
         if parser is None:

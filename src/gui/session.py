@@ -52,6 +52,7 @@ DOCUMENT_DEFAULTS = {
     "colour": None,  # None -> keep the colour assigned on open
     "style": None,  # None -> keep the document's default line style
     "scan": None,  # current scan ID of an LC-MS document, as text
+    "data": None,  # "peaklist" for a text file read as a peak list
 }
 
 
@@ -121,6 +122,8 @@ def makeSessionXML(session):
             attrs += '\n      style="%d"' % int(entry["style"])
         if entry["scan"] is not None:
             attrs += '\n      scan="%s"' % _escape(entry["scan"])
+        if entry["data"] == "peaklist":
+            attrs += '\n      data="%s"' % _escape(entry["data"])
 
         buff += "    <document\n%s\n    />\n" % attrs
 
@@ -196,6 +199,10 @@ def parseSessionXML(text):
         entry["colour"] = _hexToColour(documentTag.getAttribute("colour"))
         entry["style"] = _getInt(documentTag, "style")
         entry["scan"] = documentTag.getAttribute("scan") or None
+        # text documents of older sessions were all read as profiles
+        entry["data"] = (
+            "peaklist" if documentTag.getAttribute("data") == "peaklist" else "profile"
+        )
 
         session["documents"].append(entry)
 

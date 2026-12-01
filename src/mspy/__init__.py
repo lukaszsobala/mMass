@@ -48,7 +48,7 @@ from .mod_similarity import *
 from .mod_grouping import *
 
 # load parsers
-from .parser_xy import parseXY, parseXYText, decodeText, XYFormatError
+from .parser_xy import parseXY, parseXYText, decodeText, guessDataType, XYFormatError
 from .parser_mzxml import parseMZXML
 from .parser_mzdata import parseMZDATA
 from .parser_mzml import parseMZML

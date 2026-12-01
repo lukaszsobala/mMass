@@ -24,6 +24,7 @@ from .ids import *
 from . import mwx
 from . import images
 from . import libs
+from . import shortcuts
 
 # FLOATING PANEL WITH DOCUMENT INFO
 # ---------------------------------
@@ -540,6 +541,7 @@ class panelDocumentInfo(wx.Frame):
 
         # set document dirty
         self.parent.onDocumentChanged(items=("info"))
+        self.parent.onTypingChanged(self.currentDocument)
 
     # ----
 
@@ -602,6 +604,22 @@ class panelDocumentInfo(wx.Frame):
 
             self.points_value.ChangeValue(str(len(document.spectrum.profile)))
             self.peaklist_value.ChangeValue(str(len(document.spectrum.peaklist)))
+
+        # undo in a field must not bring back what was typed for another one
+        shortcuts.restartTyping(
+            self.title_value,
+            self.date_value,
+            self.operator_value,
+            self.contact_value,
+            self.institution_value,
+            self.instrument_value,
+            self.scanNumber_value,
+            self.retentionTime_value,
+            self.msLevel_value,
+            self.precursorMZ_value,
+            self.precursorCharge_value,
+            self.notes_value,
+        )
 
     # ----
 
