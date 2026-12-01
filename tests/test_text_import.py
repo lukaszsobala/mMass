@@ -229,3 +229,31 @@ def test_lines_are_counted_as_the_reader_reads_them(tmp_path, ending):
     assert mspy.guessDataType(str(path)) == "profile"
     path.write_bytes(ending.join(rows[:-1]).encode())
     assert mspy.guessDataType(str(path)) == "peaklist"
+
+
+def test_mixed_line_ends_are_all_counted(tmp_path):
+    path = tmp_path / "spectrum.txt"
+    half = mspy.parser_xy.PEAKLIST_LINES // 2
+    path.write_bytes(b"100 1\r" * half + b"100 1\n" * half)
+
+    assert mspy.guessDataType(str(path)) == "profile"
+
+
+def test_a_crlf_split_between_blocks_is_one_line_end(tmp_path):
+    # the file is read in blocks of 1 MiB; a CRLF across two must count once
+    lines = mspy.parser_xy.PEAKLIST_LINES - 1
+    row = b"100 1" + b" " * 395 + b"\r\n"
+    first = b"100 1" + b" " * ((1 << 20) - 1 - 5) + b"\r\n"
+    path = tmp_path / "spectrum.txt"
+    path.write_bytes(first + row * (lines - 1))
+    assert first.index(b"\r") == (1 << 20) - 1
+
+    assert mspy.guessDataType(str(path)) == "peaklist"
+
+
+def test_utf16_crlf_is_one_line_end(tmp_path):
+    rows = ["%d 1" % (100 + i) for i in range(mspy.parser_xy.PEAKLIST_LINES - 1)]
+    path = tmp_path / "spectrum.txt"
+    for encoding in ("utf-16-le", "utf-16-be"):
+        path.write_bytes(("\r\n".join(rows) + "\r\n").encode(encoding))
+        assert mspy.guessDataType(str(path)) == "peaklist"

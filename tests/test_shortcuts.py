@@ -560,6 +560,41 @@ def test_a_value_mmass_sets_starts_the_history_afresh(typing):
     assert not history.undo(field)
 
 
+def test_another_document_restarts_the_history_also_with_the_same_text(typing):
+    history, field = typing
+    field.ChangeValue("sample")
+    _type(history, field, " A")
+    field.ChangeValue("sample A")  # the next document, titled alike
+
+    history.restart(field)
+
+    assert not history.undo(field)
+    assert field.GetValue() == "sample A"
+
+
+def test_a_key_not_yet_recorded_is_dropped_with_the_document(typing):
+    history, field = typing
+    history.beforeKey(_key(field, ord("x")))
+    field.WriteText("x")
+    field.ChangeValue("other document")
+    history.restart(field)
+    wx.GetApp().ProcessPendingEvents()  # the recording queued for the key
+
+    assert not history.undo(field)
+    _type(history, field, "!")
+    assert history.undo(field) and field.GetValue() == "other document"
+
+
+def test_restarting_fields_without_a_history_does_nothing(main, monkeypatch):
+    history = shortcuts.TypingHistory()
+    monkeypatch.setattr(shortcuts, "typingHistory", history)
+    monkeypatch.setattr(shortcuts, "KEEP_TYPING_HISTORY", True)
+
+    shortcuts.restartTyping(wx.TextCtrl(main[0]))
+
+    assert not history.fields
+
+
 def test_moving_the_caret_ends_the_word(typing):
     history, field = typing
     _type(history, field, "abc")

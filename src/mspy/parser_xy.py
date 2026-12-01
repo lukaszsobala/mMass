@@ -50,25 +50,32 @@ def guessDataType(path):
 
     Text says nothing about it, so this only counts the lines, cheaply; the
     user is asked, and this is the suggested answer. Lines end in LF, CRLF or
-    CR alone, as parseXYText reads them, and a last line may have no end.
+    CR alone, mixed too, as parseXYText reads them, and a last line may have
+    no end.
     """
+
+    def pairs(data):
+        # CRLF, also in UTF-16 (0D 00 0A in either byte order)
+        return data.count(b"\r\n") + data.count(b"\r\x00\n")
 
     try:
         with open(path, "rb") as document:
-            lf = cr = 0
+            breaks = 0
+            carry = b""  # the end of the last block, for a CRLF split by it
             last = b""
             for block in iter(lambda: document.read(1 << 20), b""):
-                lf += block.count(b"\n")
-                cr += block.count(b"\r")
+                breaks += block.count(b"\n") + block.count(b"\r")
+                breaks -= pairs(carry + block) - pairs(carry)
+                carry = block[-2:]
                 # the last byte that is not a zero of UTF-16
                 text = block.rstrip(b"\x00")
                 if text:
                     last = text[-1:]
-                if max(lf, cr) >= PEAKLIST_LINES:
+                if breaks >= PEAKLIST_LINES:
                     return "profile"
     except OSError:
         return "profile"
-    lines = max(lf, cr) + (1 if last and last not in b"\r\n" else 0)
+    lines = breaks + (1 if last and last not in b"\r\n" else 0)
     return "profile" if lines >= PEAKLIST_LINES else "peaklist"
 
 

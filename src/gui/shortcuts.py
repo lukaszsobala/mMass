@@ -218,6 +218,21 @@ class TypingHistory:
 
     # ----
 
+    def restart(self, field):
+        """Start the history of field afresh from its text, as when it shows
+        another document: nothing typed before is undone into it, also when
+        its text is the same, and a key not yet recorded is dropped."""
+
+        typing = self.fields.get(field)
+        if typing is not None:
+            del typing.undo[:]
+            del typing.redo[:]
+            typing.last = self._state(field)
+            typing.kind = None
+            typing.pending = False
+
+    # ----
+
     def _state(self, field):
         return (field.GetValue(), field.GetInsertionPoint())
 
@@ -349,6 +364,15 @@ class TypingHistory:
 
 
 typingHistory = TypingHistory()
+
+
+def restartTyping(*fields):
+    """Start the typing history of fields afresh: they show another document
+    (or sequence) now, whose text must never get the last one's back."""
+
+    if KEEP_TYPING_HISTORY:
+        for field in fields:
+            typingHistory.restart(field)
 
 
 def _isTextField(window):

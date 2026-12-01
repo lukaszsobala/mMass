@@ -24,6 +24,7 @@ from typing import Any
 from .ids import *
 from . import mwx
 from . import images
+from . import shortcuts
 from . import config
 from . import libs
 from .mixins import MakeModalMixin
@@ -2391,6 +2392,9 @@ class panelSequence(wx.Frame, MakeModalMixin):
             self.sequenceCyclic_check.SetValue(self.currentSequence.cyclic)
             self.sequenceTitle_value.ChangeValue(self.currentSequence.title)
             self.sequenceAccession_value.ChangeValue(self.currentSequence.accession)
+
+        # undo in a field must not bring back what was typed for another one
+        shortcuts.restartTyping(self.sequenceTitle_value, self.sequenceAccession_value)
 
         # select editor
         if (
