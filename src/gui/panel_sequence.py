@@ -3633,6 +3633,9 @@ class sequenceCanvas(wx.TextCtrl):
                 self._aminoacids.append(abbr)
 
         # set events
+        # its text is drawn from the sequence: Ctrl+Z must not put back text
+        self.typingHistory = False
+
         self.Bind(wx.EVT_KEY_DOWN, self._onKey)
         self.Bind(
             wx.EVT_RIGHT_DOWN, self._onRMU

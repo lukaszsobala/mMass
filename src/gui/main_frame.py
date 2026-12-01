@@ -270,8 +270,6 @@ class mainFrame(wx.Frame):
             # Close in a tool window closes that window, with or without
             # a document (onDocumentClose)
             toolCommands=[ID_documentClose],
-            # Ctrl+Z and Ctrl+Y in a text field undo the typing
-            textCommands={ID_processingUndo: "Undo", ID_processingRedo: "Redo"},
             onFront=self.updateCloseItem,
         )
 

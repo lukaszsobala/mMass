@@ -81,7 +81,6 @@ def main(wx_app):
         frame,
         extra={(wx.MOD_CONTROL | wx.MOD_SHIFT, ord("A")): ID_CONVERT},
         toolCommands=[ID_CLOSE],
-        textCommands={ID_UNDO: "Undo", ID_REDO: "Redo"},
         onFront=lambda: FRONTS.append(shortcuts.toolWindowInFront(frame)),
     )
     canvas = wx.Panel(frame)
@@ -343,6 +342,12 @@ def test_ctrl_alt_shortcuts_work_in_fields_where_altgr_is_its_own_key(
     assert run == [(ID_AUTOSCALE, 0)]
 
 
+@pytest.fixture
+def native(monkeypatch):
+    """Text fields that undo by themselves, as on Windows and macOS."""
+    monkeypatch.setattr(shortcuts, "KEEP_TYPING_HISTORY", False)
+
+
 class _Field(wx.TextCtrl):
     """A text field that records what it was asked to undo or redo."""
 
@@ -363,7 +368,7 @@ class _Field(wx.TextCtrl):
         self.done.append("Redo")
 
 
-def test_a_text_field_undoes_its_own_typing(main):
+def test_a_text_field_undoes_its_own_typing(main, native):
     frame, canvas, router, run = main
     field = _Field(frame)
 
@@ -374,7 +379,7 @@ def test_a_text_field_undoes_its_own_typing(main):
     assert not evt.GetSkipped()
 
 
-def test_a_text_field_redoes_also_while_the_document_cannot(main):
+def test_a_text_field_redoes_also_while_the_document_cannot(main, native):
     frame, canvas, router, run = main
     field = _Field(frame)
 
@@ -394,7 +399,7 @@ def test_undo_outside_a_text_field_undoes_the_document(main):
     assert run == [(ID_UNDO, 0), (ID_UNDO, 0)]
 
 
-def test_a_text_field_of_a_tool_window_undoes_its_own_typing(main):
+def test_a_text_field_of_a_tool_window_undoes_its_own_typing(main, native):
     frame, canvas, router, run = main
     tool = wx.Frame(frame, title="Mass Calculator")
     field = _Field(tool)
@@ -404,7 +409,7 @@ def test_a_text_field_of_a_tool_window_undoes_its_own_typing(main):
     assert field.done == ["Undo"] and run == []
 
 
-def test_other_shortcuts_still_run_from_a_text_field(main):
+def test_other_shortcuts_still_run_from_a_text_field(main, native):
     frame, canvas, router, run = main
     field = _Field(frame)
 
@@ -443,6 +448,173 @@ def test_the_menu_undo_acts_on_the_document_elsewhere(main, monkeypatch):
     menu.SetEventObject(frame.GetMenuBar().GetMenu(0))  # a menu command
 
     assert shortcuts.textFieldOf(menu) is None
+
+
+def test_redo_is_also_ctrl_shift_z(main, native):
+    frame, canvas, router, run = main
+    field = _Field(frame)
+
+    _press(router, field, ord("Z"), ctrl=True, shift=True)
+
+    assert field.done == ["Redo"] and run == []
+
+
+def test_a_dialog_field_undoes_its_own_typing(main, native):
+    frame, canvas, router, run = main
+    dialog = wx.Dialog(frame)
+    field = _Field(dialog)
+
+    evt = _press(router, field, ord("Z"), ctrl=True)
+
+    assert field.done == ["Undo"] and not evt.GetSkipped()
+
+
+# TYPING HISTORY (GTK)
+# --------------------
+
+
+def _type(history, field, text):
+    """Type text into field as the router shows it each key."""
+    for char in text:
+        history.beforeKey(_key(field, ord(char)))
+        field.WriteText(char)
+        history.afterKey(field)
+
+
+def _backspace(history, field):
+    history.beforeKey(_key(field, wx.WXK_BACK))
+    point = field.GetInsertionPoint()
+    field.Remove(point - 1, point)
+    history.afterKey(field)
+
+
+def test_keys_typed_before_idle_time_join_their_step(main):
+    # the next key comes before the idle time that records the last one
+    history = shortcuts.TypingHistory()
+    field = wx.TextCtrl(main[0])
+    _type(history, field, "1000.5")
+    for _ in range(2):
+        history.beforeKey(_key(field, wx.WXK_BACK))
+        point = field.GetInsertionPoint()
+        field.Remove(point - 1, point)
+    wx.GetApp().ProcessPendingEvents()
+
+    assert field.GetValue() == "1000"
+    assert history.undo(field) and field.GetValue() == "1000.5"
+
+
+@pytest.fixture
+def typing(main):
+    frame = main[0]
+    return shortcuts.TypingHistory(), wx.TextCtrl(frame)
+
+
+def test_typing_undoes_word_by_word(typing):
+    history, field = typing
+    _type(history, field, "C6H12 O6")
+
+    assert history.undo(field) and field.GetValue() == "C6H12"
+    assert history.undo(field) and field.GetValue() == ""
+    assert not history.undo(field)
+
+    assert history.redo(field) and field.GetValue() == "C6H12"
+    assert history.redo(field) and field.GetValue() == "C6H12 O6"
+    assert field.GetInsertionPoint() == len("C6H12 O6")
+    assert not history.redo(field)
+
+
+def test_deleting_is_a_step_of_its_own(typing):
+    history, field = typing
+    _type(history, field, "1000.5")
+    _backspace(history, field)
+    _backspace(history, field)
+
+    assert field.GetValue() == "1000"
+    assert history.undo(field) and field.GetValue() == "1000.5"
+    assert history.undo(field) and field.GetValue() == ""
+
+
+def test_a_pause_starts_a_new_step(typing, monkeypatch):
+    history, field = typing
+    clock = [100.0]
+    monkeypatch.setattr(shortcuts.time, "monotonic", lambda: clock[0])
+    _type(history, field, "12")
+    clock[0] += history.PAUSE + 1
+    _type(history, field, "34")
+
+    assert history.undo(field) and field.GetValue() == "12"
+
+
+def test_a_change_not_typed_is_a_step_of_its_own(typing):
+    # a paste with the mouse, or a value mMass sets
+    history, field = typing
+    _type(history, field, "abc")
+    field.ChangeValue("abcXYZ")
+
+    assert history.undo(field) and field.GetValue() == "abc"
+    assert history.undo(field) and field.GetValue() == ""
+
+
+def test_typing_after_undo_drops_the_redo(typing):
+    history, field = typing
+    _type(history, field, "one two")
+    history.undo(field)
+    _type(history, field, "!")
+
+    assert not history.redo(field)
+    assert field.GetValue() == "one!"
+
+
+def test_undo_tells_the_panel_as_typing_does(typing):
+    history, field = typing
+    heard = []
+    field.Bind(wx.EVT_TEXT, lambda evt: heard.append(evt.GetString()))
+    _type(history, field, "ab")
+    heard.clear()
+
+    history.undo(field)
+
+    assert heard == [""]
+
+
+def test_fields_that_opt_out_or_cannot_be_edited_are_left_alone(main):
+    frame = main[0]
+    history = shortcuts.TypingHistory()
+    sequence = wx.TextCtrl(frame)
+    sequence.typingHistory = False
+    readOnly = wx.TextCtrl(frame, style=wx.TE_READONLY)
+
+    assert history.keeps(wx.TextCtrl(frame))
+    assert not history.keeps(sequence)
+    assert not history.keeps(readOnly)
+    assert not history.keeps(frame)
+
+
+def test_a_closed_field_is_forgotten(typing):
+    history, field = typing
+    _type(history, field, "x")
+    assert field in history.fields
+
+    field.Destroy()
+
+    assert not history.fields
+
+
+def test_the_router_undoes_with_the_typing_history_on_gtk(main, monkeypatch):
+    frame, canvas, router, run = main
+    monkeypatch.setattr(shortcuts, "KEEP_TYPING_HISTORY", True)
+    history = shortcuts.TypingHistory()
+    monkeypatch.setattr(shortcuts, "typingHistory", history)
+    field = wx.TextCtrl(frame)
+
+    for char in "abc":
+        evt = _press(router, field, ord(char))
+        assert evt.GetSkipped()  # the field types it
+        field.WriteText(char)
+        wx.GetApp().ProcessPendingEvents()  # the key is handled
+    _press(router, field, ord("Z"), ctrl=True)
+
+    assert field.GetValue() == "" and run == []
 
 
 def test_a_check_item_toggles_as_from_the_menu(main):
