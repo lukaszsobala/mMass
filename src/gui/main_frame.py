@@ -265,6 +265,8 @@ class mainFrame(wx.Frame):
             # Close in a tool window closes that window, with or without
             # a document (onDocumentClose)
             toolCommands=[ID_documentClose],
+            # Ctrl+Z and Ctrl+Y in a text field undo the typing
+            textCommands={ID_processingUndo: "Undo", ID_processingRedo: "Redo"},
             onFront=self.updateCloseItem,
         )
 
@@ -3879,6 +3881,12 @@ class mainFrame(wx.Frame):
     def onToolsUndo(self, evt):
         """Undo last operation."""
 
+        # Cmd+Z in a text field on macOS undoes the typing
+        field = shortcuts.textFieldOf(evt)
+        if field is not None:
+            shortcuts.editTextField(field, "Undo")
+            return
+
         # check document
         if self.currentDocument is None:
             wx.Bell()
@@ -3919,6 +3927,12 @@ class mainFrame(wx.Frame):
 
     def onToolsRedo(self, evt):
         """Redo last undone operation."""
+
+        # Cmd+Y in a text field on macOS redoes the typing
+        field = shortcuts.textFieldOf(evt)
+        if field is not None:
+            shortcuts.editTextField(field, "Redo")
+            return
 
         # check document
         if self.currentDocument is None:

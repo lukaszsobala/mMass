@@ -21,6 +21,8 @@ ID_AUTOSCALE = wx.NewIdRef()
 ID_RULER = wx.NewIdRef()
 ID_DISABLED = wx.NewIdRef()
 ID_CONVERT = wx.NewIdRef()
+ID_UNDO = wx.NewIdRef()
+ID_REDO = wx.NewIdRef()
 
 # the tool window each command came from (shortcuts.toolWindowOf), in order
 SOURCES = []
@@ -48,6 +50,8 @@ def main(wx_app):
     document.Append(ID_CLOSE, "Close\tCtrl+W")
     document.Append(ID_MOVE_UP, "Move Spectrum Up\tCtrl+PgUp")
     document.Append(ID_DISABLED, "Not Now\tCtrl+N")
+    document.Append(ID_UNDO, "Undo\tCtrl+Z")
+    document.Append(ID_REDO, "Redo\tCtrl+Y")
     view = wx.Menu()
     view.Append(ID_LABELS, "Labels\tAlt+Ctrl+L", "", wx.ITEM_CHECK)
     view.Append(ID_AUTOSCALE, "Autoscale Intensity\tAlt+Ctrl+A")
@@ -62,6 +66,7 @@ def main(wx_app):
     menubar.Append(window, "Window")
     frame.SetMenuBar(menubar)
     menubar.Enable(ID_DISABLED, False)
+    menubar.Enable(ID_REDO, False)  # nothing to redo
 
     run = []
     SOURCES.clear()
@@ -76,6 +81,7 @@ def main(wx_app):
         frame,
         extra={(wx.MOD_CONTROL | wx.MOD_SHIFT, ord("A")): ID_CONVERT},
         toolCommands=[ID_CLOSE],
+        textCommands={ID_UNDO: "Undo", ID_REDO: "Redo"},
         onFront=lambda: FRONTS.append(shortcuts.toolWindowInFront(frame)),
     )
     canvas = wx.Panel(frame)
@@ -335,6 +341,108 @@ def test_ctrl_alt_shortcuts_work_in_fields_where_altgr_is_its_own_key(
     _press(router, field, ord("A"), ctrl=True, alt=True)
 
     assert run == [(ID_AUTOSCALE, 0)]
+
+
+class _Field(wx.TextCtrl):
+    """A text field that records what it was asked to undo or redo."""
+
+    def __init__(self, parent):
+        wx.TextCtrl.__init__(self, parent)
+        self.done = []
+
+    def CanUndo(self):
+        return True
+
+    def CanRedo(self):
+        return True
+
+    def Undo(self):
+        self.done.append("Undo")
+
+    def Redo(self):
+        self.done.append("Redo")
+
+
+def test_a_text_field_undoes_its_own_typing(main):
+    frame, canvas, router, run = main
+    field = _Field(frame)
+
+    evt = _press(router, field, ord("Z"), ctrl=True)
+
+    assert field.done == ["Undo"] and run == []
+    # the key goes no further: a GTK 3 field would leave it to the menu bar
+    assert not evt.GetSkipped()
+
+
+def test_a_text_field_redoes_also_while_the_document_cannot(main):
+    frame, canvas, router, run = main
+    field = _Field(frame)
+
+    evt = _press(router, field, ord("Y"), ctrl=True)
+
+    assert field.done == ["Redo"] and run == []
+    assert not evt.GetSkipped()
+
+
+def test_undo_outside_a_text_field_undoes_the_document(main):
+    frame, canvas, router, run = main
+    readOnly = wx.TextCtrl(frame, style=wx.TE_READONLY)
+
+    _press(router, canvas, ord("Z"), ctrl=True)
+    _press(router, readOnly, ord("Z"), ctrl=True)
+
+    assert run == [(ID_UNDO, 0), (ID_UNDO, 0)]
+
+
+def test_a_text_field_of_a_tool_window_undoes_its_own_typing(main):
+    frame, canvas, router, run = main
+    tool = wx.Frame(frame, title="Mass Calculator")
+    field = _Field(tool)
+
+    _press(router, field, ord("Z"), ctrl=True)
+
+    assert field.done == ["Undo"] and run == []
+
+
+def test_other_shortcuts_still_run_from_a_text_field(main):
+    frame, canvas, router, run = main
+    field = _Field(frame)
+
+    _press(router, field, ord("O"), ctrl=True)
+
+    assert run == [(ID_OPEN, 0)] and field.done == []
+
+
+def test_the_macos_menu_undo_is_for_the_focused_text_field(main, monkeypatch):
+    frame, canvas, router, run = main
+    field = _Field(frame)
+    monkeypatch.setattr(wx, "Platform", "__WXMAC__")
+    monkeypatch.setattr(wx.Window, "FindFocus", staticmethod(lambda: field))
+    menu = wx.CommandEvent(wx.wxEVT_MENU, ID_UNDO)
+    menu.SetEventObject(frame.GetMenuBar().GetMenu(0))  # a menu command
+
+    assert shortcuts.textFieldOf(menu) is field
+
+    # a command from a window (the router) or from mMass itself is not
+    routed = wx.CommandEvent(wx.wxEVT_MENU, ID_UNDO)
+    routed.SetEventObject(canvas)
+    assert shortcuts.textFieldOf(routed) is None
+    assert shortcuts.textFieldOf(None) is None
+
+    # nor with the focus elsewhere
+    monkeypatch.setattr(wx.Window, "FindFocus", staticmethod(lambda: canvas))
+    assert shortcuts.textFieldOf(menu) is None
+
+
+def test_the_menu_undo_acts_on_the_document_elsewhere(main, monkeypatch):
+    frame, canvas, router, run = main
+    field = _Field(frame)
+    monkeypatch.setattr(wx, "Platform", "__WXGTK__")
+    monkeypatch.setattr(wx.Window, "FindFocus", staticmethod(lambda: field))
+    menu = wx.CommandEvent(wx.wxEVT_MENU, ID_UNDO)
+    menu.SetEventObject(frame.GetMenuBar().GetMenu(0))  # a menu command
+
+    assert shortcuts.textFieldOf(menu) is None
 
 
 def test_a_check_item_toggles_as_from_the_menu(main):

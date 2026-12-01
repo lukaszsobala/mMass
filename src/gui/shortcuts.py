@@ -15,6 +15,10 @@ Windows reports AltGr as Ctrl+Alt, and translates a menu shortcut before the
 focused control sees the key: AltGr+L, a Polish ł, typed into a text field ran
 Ctrl+Alt+L (Hide Labels). The router sees such a key before that translation
 and takes the menu bar's shortcuts away for just that key press.
+
+Undo and Redo (Ctrl+Z, Ctrl+Y) in a text field undo the typing, not the
+document's processing: the router has the field do it. On macOS the menu bar
+takes Cmd keys before the router, so the menu commands ask textFieldOf.
 """
 
 import wx
@@ -121,6 +125,33 @@ def _toolWindow(frame, window):
     return window
 
 
+def textFieldOf(evt):
+    """The focused text field a menu command is meant for on macOS, or None.
+
+    The one menu bar handles Cmd+Z itself there, also while the user types in
+    a field; elsewhere the router gives the field its keys, and a menu chosen
+    with the mouse acts on the document.
+    """
+
+    if wx.Platform != "__WXMAC__" or evt is None:
+        return None
+    if isinstance(evt.GetEventObject(), wx.Window):
+        return None
+    window = wx.Window.FindFocus()
+    return window if window is not None and _isTextField(window) else None
+
+
+def editTextField(field, action):
+    """Have a text field undo or redo ("Undo", "Redo") if it can."""
+
+    can = getattr(field, "Can" + action, None)
+    do = getattr(field, action, None)
+    if can is not None and do is not None and can():
+        do()
+    else:
+        wx.Bell()
+
+
 def _isTextField(window):
     """Whether window is a field the user types text into."""
 
@@ -137,15 +168,17 @@ class ShortcutRouter:
 
     toolCommands are the ids of menu commands that act on the tool window
     they come from (Close): from there they run even while the main window
-    has them disabled. onFront is called whenever another window comes to
+    has them disabled. textCommands maps the ids of commands that a focused
+    text field does itself (Undo, Redo) to what it does ("Undo", "Redo"). onFront is called whenever another window comes to
     the front, so the main window can enable them in its menu bar, which on
     macOS also serves the tool windows and handles Cmd keys itself.
     """
 
-    def __init__(self, frame, extra=None, toolCommands=(), onFront=None):
+    def __init__(self, frame, extra=None, toolCommands=(), textCommands=None, onFront=None):
         self.frame = frame
         self.extra = dict(extra or {})
         self.toolCommands = set(toolCommands)
+        self.textCommands = dict(textCommands or {})
         self.onFront = onFront
         self.app = wx.GetApp()
         self.app.Bind(wx.EVT_CHAR_HOOK, self.onCharHook)
@@ -190,7 +223,16 @@ class ShortcutRouter:
         if command is None:
             evt.Skip()
             return
-        self.run(*command, source=evt.GetEventObject())
+
+        # a text field undoes its own typing; the key goes no further, as a
+        # GTK 3 field would leave it to the menu bar
+        window = evt.GetEventObject()
+        action = self.textCommands.get(command[0])
+        if action is not None and _isTextField(window):
+            editTextField(window, action)
+            return
+
+        self.run(*command, source=window)
 
     # ----
 
@@ -224,6 +266,11 @@ class ShortcutRouter:
             if item is None:
                 return None
             command = item.GetId()
+
+            # a text field undoes its own typing, Undo enabled or not
+            if command in self.textCommands and _isTextField(window):
+                return command, item
+
             fromTool = owner is not frame and command in self.toolCommands
             if not item.IsEnabled() and not fromTool:
                 return None
