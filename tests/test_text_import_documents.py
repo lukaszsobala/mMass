@@ -110,3 +110,16 @@ def test_text_is_processed_in_place(tmp_path, name, text, separator):
     lines = path.read_text().splitlines()
     assert all(line.count(separator) == 1 for line in lines)
     assert mspy.parseXYText(path.read_text()) == [[100.0, 400.0], [101.5, 600.0]]
+
+
+def test_a_text_document_reads_as_a_peak_list_when_asked(tmp_path):
+    path = tmp_path / "peaks.txt"
+    path.write_text("100.0\t200\n101.5\t300\n")
+
+    document = _parsed(doc.readDocument(str(path), "XY", dataType="peaklist"))
+    assert not document.spectrum.hasprofile()
+    assert [(p.mz, p.ai) for p in document.spectrum.peaklist] == [tuple(p) for p in POINTS]
+
+    # a profile otherwise, as before
+    document = _parsed(doc.readDocument(str(path), "XY"))
+    assert document.spectrum.hasprofile() and not document.spectrum.haspeaks()

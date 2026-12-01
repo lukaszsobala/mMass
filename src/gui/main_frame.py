@@ -86,6 +86,7 @@ from .dlg_differences_editor import dlgDifferencesEditor
 
 from .dlg_error import dlgError
 from .dlg_missing_documents import dlgMissingDocuments
+from .dlg_text_data import dlgTextData
 from .dlg_select_scans import dlgSelectScans
 from .dlg_select_sequences import dlgSelectSequences
 
@@ -205,6 +206,10 @@ class mainFrame(wx.Frame):
 
         self.processingDocumentQueue = False
         self.tmpDocumentQueue = []
+
+        # profile or peak list, for the rest of the text files being opened
+        # together (see askTextData); False while not decided
+        self.tmpTextData = False
 
         # batched document loading (see beginBatchDocumentLoad)
         self.batchDocumentLoad = 0
@@ -2843,6 +2848,10 @@ class mainFrame(wx.Frame):
             if document.islcms() and document.lastScanID() is not None:
                 entry["scan"] = str(document.lastScanID())
 
+            # a text file opened as a peak list reopens as one
+            if document.format == "XY" and not document.spectrum.hasprofile():
+                entry["data"] = "peaklist"
+
             entries.append(entry)
 
         # nothing left to store
@@ -3012,7 +3021,10 @@ class mainFrame(wx.Frame):
                 before = len(self.documents)
                 progress = (index + 1, total) if batch else None
                 self.importDocument(
-                    path=entry["path"], progress=progress, recent=False
+                    path=entry["path"],
+                    progress=progress,
+                    recent=False,
+                    textData=entry.get("data") or "profile",
                 )
                 for docIndex in range(before, len(self.documents)):
                     restored.append((docIndex, entry))
@@ -5675,15 +5687,18 @@ class mainFrame(wx.Frame):
             if batch:
                 self.endBatchDocumentLoad()
             self.processingDocumentQueue = False
+            self.tmpTextData = False
 
     # ----
 
-    def importDocument(self, path, progress=None, recent=True):
+    def importDocument(self, path, progress=None, recent=True, textData=None):
         """Open document.
 
         progress is an optional (index, total) pair used to show which file of
         a multi-file batch is being read. recent=False keeps the document out
         of Open Recent (one of a session's documents: the session goes there).
+        textData is "profile" or "peaklist" for a text file; the user is asked
+        when it is None.
         """
 
         # remove path from queue
@@ -5729,6 +5744,12 @@ class mainFrame(wx.Frame):
         if docType == "FASTA":
             self.onSequenceImport(path=path)
             return
+
+        # text says nothing of being a profile or a peak list
+        if docType == "XY" and textData is None:
+            textData = self.askTextData(path)
+            if textData is None:
+                return
 
         # select scans from multiscan documents
         scans = [None]
@@ -5780,7 +5801,12 @@ class mainFrame(wx.Frame):
                 # load document
                 process = threading.Thread(
                     target=self.runDocumentParser,
-                    kwargs={"path": path, "docType": docType, "scan": scan},
+                    kwargs={
+                        "path": path,
+                        "docType": docType,
+                        "scan": scan,
+                        "dataType": textData,
+                    },
                 )
                 process.start()
                 self.waitForParser(process, gauge)
@@ -5816,12 +5842,12 @@ class mainFrame(wx.Frame):
 
     # ----
 
-    def runDocumentParser(self, path, docType, scan=None):
+    def runDocumentParser(self, path, docType, scan=None, dataType=None):
         """Load spectrum document."""
 
         # a worker thread: keep why it failed for the message the GUI shows
         try:
-            document = doc.readDocument(path, docType, scan)
+            document = doc.readDocument(path, docType, scan, dataType)
         except Exception as exc:
             traceback.print_exc()
             self.tmpParserError = doc.readErrorMessage(exc)
@@ -5972,6 +5998,34 @@ class mainFrame(wx.Frame):
             return False
 
         return True
+
+    # ----
+
+    def askTextData(self, path):
+        """Ask whether a text file is a profile or a peak list.
+
+        Returns "profile", "peaklist" or None (not to be opened). An answer
+        given for the other text files in the queue is used without asking.
+        """
+
+        if self.tmpTextData is not False:
+            return self.tmpTextData
+
+        others = sum(
+            1
+            for queued in self.tmpDocumentQueue
+            if queued != path and self.getDocumentType(queued) == "XY"
+        )
+
+        # the batch gauge is modal and stays on top, so it must go first
+        self.closeBatchGauge()
+        dlg = dlgTextData(self, path, mspy.guessDataType(path), others)
+        dlg.ShowModal()
+        choice = dlg.choice
+        if dlg.forOthers:
+            self.tmpTextData = choice
+        dlg.Destroy()
+        return choice
 
     # ----
 

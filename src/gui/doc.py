@@ -3120,12 +3120,14 @@ def readErrorMessage(exc):
 # ----
 
 
-def readDocument(path, docType, scan=None):
+def readDocument(path, docType, scan=None, dataType=None):
     """Read one spectrum document, or the given scan of a multiscan one.
 
-    Returns the document, or None if it cannot be read; a malformed text
-    file raises mspy.XYFormatError saying why (see readErrorMessage). Nothing
-    here touches the GUI, so it is safe to call from worker threads.
+    dataType "peaklist" reads a text file as a peak list; it is read as a
+    profile otherwise. Returns the document, or None if it cannot be read; a
+    malformed text file raises mspy.XYFormatError saying why (see
+    readErrorMessage). Nothing here touches the GUI, so it is safe to call
+    from worker threads.
     """
 
     # get data data
@@ -3134,7 +3136,7 @@ def readDocument(path, docType, scan=None):
         return parseMSD(path).getDocument() or None
     elif docType == "XY":
         parser = mspy.parseXY(path)
-        spectrum = parser.scan()
+        spectrum = parser.scan("peaklist" if dataType == "peaklist" else "profile")
     else:
         parser = makeScanParser(path, docType)
         if parser is None:

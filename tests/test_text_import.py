@@ -186,3 +186,34 @@ def test_mgf_loose_title_does_not_name_the_blocks(tmp_path):
     parser = _mgf(tmp_path, "TITLE=sample\n100 10\nBEGIN IONS\n150 5\nEND IONS\n")
 
     assert [meta["title"] for meta in _parsed(parser.scanlist()).values()] == ["sample", ""]
+
+
+# PROFILE OR PEAK LIST
+# --------------------
+
+
+def test_text_reads_as_a_peak_list_when_asked(tmp_path):
+    path = tmp_path / "peaks.csv"
+    path.write_text("m/z,intensity\n1000.5,200\n1500.25,300\n")
+    parser = mspy.parseXY(str(path))
+
+    peaks = parser.scan("peaklist")
+    assert not peaks.hasprofile()
+    assert [(p.mz, p.ai) for p in peaks.peaklist] == [(1000.5, 200.0), (1500.25, 300.0)]
+
+    # the older name of the same thing
+    assert len(parser.scan("discrete").peaklist) == 2
+
+    profile = parser.scan()
+    assert profile.hasprofile() and not profile.haspeaks()
+
+
+def test_the_suggested_reading_of_text_follows_its_length(tmp_path):
+    short = tmp_path / "short.txt"
+    short.write_text("".join("%d 1\n" % (100 + i) for i in range(10)))
+    long = tmp_path / "long.txt"
+    long.write_text("".join("%d 1\n" % (100 + i) for i in range(mspy.parser_xy.PEAKLIST_LINES)))
+
+    assert mspy.guessDataType(str(short)) == "peaklist"
+    assert mspy.guessDataType(str(long)) == "profile"
+    assert mspy.guessDataType(str(tmp_path / "missing.txt")) == "profile"

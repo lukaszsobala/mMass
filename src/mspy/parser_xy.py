@@ -40,6 +40,30 @@ class XYFormatError(ValueError):
     """Text that cannot be read as m/z and intensity columns."""
 
 
+# a text file of fewer lines is more likely a peak list than a profile, as
+# for MGF spectra (parser_mgf)
+PEAKLIST_LINES = 3000
+
+
+def guessDataType(path):
+    """"peaklist" or "profile": which a text file more likely holds.
+
+    Text says nothing about it, so this only counts the lines, cheaply; the
+    user is asked, and this is the suggested answer.
+    """
+
+    try:
+        with open(path, "rb") as document:
+            lines = 0
+            for block in iter(lambda: document.read(1 << 20), b""):
+                lines += block.count(b"\n")
+                if lines >= PEAKLIST_LINES:
+                    return "profile"
+    except OSError:
+        return "profile"
+    return "peaklist"
+
+
 def decodeText(raw):
     """Text of a file in UTF-8 (with or without BOM), UTF-16 or Latin-1."""
 
@@ -191,7 +215,9 @@ class parseXY:
     def scan(self, dataType="continuous"):
         """Get spectrum from document.
 
-        Raises XYFormatError when the text holds no m/z and intensity columns.
+        dataType "peaklist" (or "discrete") reads the points as peaks, anything
+        else as a profile. Raises XYFormatError when the text holds no m/z and
+        intensity columns.
         """
 
         # parse file
@@ -223,7 +249,7 @@ class parseXY:
         """Make scan object from raw data."""
 
         # parse data as peaklist (discrete points)
-        if dataType == "discrete":
+        if dataType in ("peaklist", "discrete"):
             buff = []
             for point in scanData:
                 buff.append(obj_peak.peak(point[0], point[1]))
