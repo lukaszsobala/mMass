@@ -1617,16 +1617,26 @@ class panelSequence(wx.Frame, MakeModalMixin):
     def onSequenceTitle(self, evt):
         """Update sequence title."""
 
+        # one run of typing is one step
+        document = self.sequenceDocument()
+        if document is not None:
+            document.backup(("sequences",), label="Sequence Title", coalesce=True)
         self.currentSequence.title = self.sequenceTitle_value.GetValue()
         self.parent.onDocumentChanged(items=("seqtitle"))
+        self.parent.onTypingChanged(document)
 
     # ----
 
     def onSequenceAccession(self, evt):
         """Update sequence accession number."""
 
+        # one run of typing is one step
+        document = self.sequenceDocument()
+        if document is not None:
+            document.backup(("sequences",), label="Sequence Accession", coalesce=True)
         self.currentSequence.accession = self.sequenceAccession_value.GetValue()
         self.parent.onDocumentChanged(items=("seqaccession"))
+        self.parent.onTypingChanged(document)
 
     # ----
 

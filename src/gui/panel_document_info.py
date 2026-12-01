@@ -540,6 +540,7 @@ class panelDocumentInfo(wx.Frame):
 
         # set document dirty
         self.parent.onDocumentChanged(items=("info"))
+        self.parent.onTypingChanged(self.currentDocument)
 
     # ----
 

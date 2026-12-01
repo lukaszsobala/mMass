@@ -463,3 +463,195 @@ def test_closing_a_document_frees_its_whole_history():
     document.clearHistory(allScans=True)
 
     assert document._histories == {} and undo.memoryUsed() == 0
+
+
+# UNSAVED CHANGES
+# ---------------
+
+
+def _edit(document, mz, label="Add Peak"):
+    """An undoable edit, as the GUI makes it: a step, then the document dirty."""
+
+    _addPeak(document, mz, label=label)
+    document.dirty = True
+
+
+def test_undoing_every_change_makes_the_document_clean_again():
+    document = _document()
+    assert not document.dirty
+    _edit(document, 401.0)
+    _edit(document, 402.0)
+    assert document.dirty
+
+    document.restore()
+    assert document.dirty
+    document.restore()
+    assert not document.dirty
+
+    document.forward()
+    assert document.dirty
+
+
+def test_clean_is_where_the_document_was_saved():
+    document = _document()
+    _edit(document, 401.0)
+    _edit(document, 402.0)
+    document.dirty = False  # saved
+
+    document.restore()
+    assert document.dirty
+    document.forward()
+    assert not document.dirty
+
+    _edit(document, 403.0)
+    document.restore()
+    assert not document.dirty
+
+
+def test_an_edit_without_a_step_stays_unsaved_until_saved():
+    document = _document()
+    _edit(document, 401.0)
+    document.restore()
+    document.title = "renamed without undo"
+    document.dirty = True
+
+    assert document.dirty
+    document.forward()
+    document.restore()
+    assert document.dirty
+
+    document.dirty = False
+    assert not document.dirty
+
+
+def test_an_edit_that_cannot_be_undone_stays_unsaved():
+    document = _document()
+    _edit(document, 401.0)
+    document.backup(None)  # forgets the history
+    document.spectrum.peaklist = mspy.peaklist([])
+    document.dirty = True
+
+    assert document.dirty
+    assert not document.restore()
+    assert document.dirty
+
+
+def test_forgotten_steps_keep_unsaved_changes_unsaved():
+    # an edited sequence makes older sequence steps go: undoing the rest
+    # can no longer bring back the saved document
+    document = _document()
+    document.backup(("annotations", "spectrum"), label="Peak Picking")
+    document.annotations.append(doc.annotation("a", 401.0, 10.0))
+    document.dirty = True
+    document.forgetSteps(("annotations",))
+
+    document.restore()
+
+    assert document.annotations and document.dirty
+
+
+def test_forgetting_steps_of_a_clean_document_keeps_it_clean():
+    document = _document()
+    _edit(document, 401.0)
+    document.dirty = False
+
+    document.clearHistory()
+    assert not document.dirty
+
+    _edit(document, 402.0)
+    document.forgetSteps(("spectrum",))
+    assert document.dirty
+
+
+def test_trimmed_steps_keep_the_saved_state_reachable(monkeypatch):
+    monkeypatch.setattr(config, "main", dict(config.main, undoSteps=2))
+    document = _document()
+    _edit(document, 401.0)
+    document.dirty = False
+    for mz in (402.0, 403.0):
+        _edit(document, mz)
+
+    # the step that led to the saved state went past the limit
+    while document.restore():
+        pass
+
+    assert _mzs(document) == [401.0] and not document.dirty
+
+
+def test_typing_typed_back_leaves_no_step_and_nothing_to_save():
+    document = _document()
+    document.title = "sample"
+    document.dirty = False
+    for text in ("sample2", "sample"):
+        document.backup(("info",), label="Document Information", coalesce=True)
+        document.title = text
+        document.dirty = True
+        document.dropUnchangedStep()
+
+    assert not document.dirty
+    assert document.undo is None
+
+
+def test_typing_typed_back_brings_back_what_could_be_redone():
+    document = _document()
+    _edit(document, 401.0)
+    document.restore()
+    document.backup(("info",), label="Document Information", coalesce=True)
+    document.notes = "x"
+    document.backup(("info",), label="Document Information", coalesce=True)
+    document.notes = ""
+
+    assert document.dropUnchangedStep()
+    assert document.redoLabel() == "Add Peak"
+
+
+def test_a_step_that_changed_something_is_kept():
+    document = _document()
+    document.backup(("info",), label="Document Information", coalesce=True)
+    document.notes = "kept"
+
+    assert not document.dropUnchangedStep()
+    _edit(document, 401.0)
+    assert not document.dropUnchangedStep()  # nor ever one of the spectrum
+
+
+def test_typing_is_not_one_step_across_a_save():
+    document = _document()
+    document.backup(("info",), label="Document Information", coalesce=True)
+    document.notes = "saved"
+    document.dirty = False
+    document.backup(("info",), label="Document Information", coalesce=True)
+    document.notes = "saved and more"
+    document.dirty = True
+
+    document.restore()
+
+    assert document.notes == "saved" and not document.dirty
+
+
+def test_browsing_scans_of_a_clean_run_keeps_it_clean():
+    document = _run()
+    _edit(document, 401.0)
+    document.dirty = False
+    document.backup(("annotations",), label="Annotate Peak")
+    document.restore()
+    assert not document.dirty
+
+    document.showScan(2, document.scanCache[2])
+    document.showScan(1, document.scanCache[1])
+
+    assert not document.dirty
+
+
+def test_a_copy_is_as_dirty_as_its_document():
+    document = _document()
+    assert not copy.deepcopy(document).dirty
+    _edit(document, 401.0)
+    assert copy.deepcopy(document).dirty
+
+
+def test_no_step_has_the_position_of_an_empty_history():
+    # the first step of a session once had serial 0 and looked like no
+    # change at all: a document typed into stayed clean
+    assert undo.History().position() == 0
+    assert undo.Step("Edit", ("info",), {}).serial > 0

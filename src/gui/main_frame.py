@@ -1786,21 +1786,42 @@ class mainFrame(wx.Frame):
 
     # ----
 
+    def onTypingChanged(self, document):
+        """After typing into a field of the document: typing typed back (or
+        undone in its field) leaves nothing to undo, nor to save."""
+
+        if document is None or not document.dropUnchangedStep():
+            return
+        if document in self.documents:
+            self.documentsPanel.updateDocumentTitle(self.documents.index(document))
+        self.updateAppTitle()
+        self.updateControls()
+
+    # ----
+
+    def updateAppTitle(self, document=False):
+        """Show the document (by default the current one) in the window title,
+        with * while it has unsaved changes."""
+
+        if document is False:
+            document = (
+                self.documents[self.currentDocument]
+                if self.currentDocument is not None
+                else None
+            )
+        if document is None:
+            self.SetTitle("mMass")
+        else:
+            self.SetTitle("mMass - %s%s" % (document.title, " *" if document.dirty else ""))
+
+    # ----
+
     def onDocumentSelected(self, docIndex):
         """Set current document."""
 
         # get document and application title
-        if docIndex is not None:
-            docData = self.documents[docIndex]
-            title = "mMass - %s" % (docData.title)
-            if docData.dirty:
-                title += " *"
-        else:
-            docData = None
-            title = "mMass"
-
-        # update app title
-        self.SetTitle(title)
+        docData = self.documents[docIndex] if docIndex is not None else None
+        self.updateAppTitle(docData)
 
         # update panels
         if docIndex != self.currentDocument:
@@ -1936,8 +1957,12 @@ class mainFrame(wx.Frame):
 
     # ----
 
-    def onDocumentChanged(self, items=()):
-        """Document content has changed."""
+    def onDocumentChanged(self, items=(), edited=True):
+        """Document content has changed.
+
+        edited is False when an undo or redo changed it: the document is then
+        as clean or as dirty as its undo history says.
+        """
 
         # check selection
         if self.currentDocument is None:
@@ -2063,20 +2088,16 @@ class mainFrame(wx.Frame):
             if self.spectrumSimilarityPanel:
                 self.spectrumSimilarityPanel.setData(self.documents)
 
-        # an edited sequence must not come back by undoing an older step; steps
-        # storing sequences also hold their titles and accessions
+        # an edited sequence must not come back by undoing an older step
+        document = self.documents[self.currentDocument]
         if "sequence" in items:
-            self.documents[self.currentDocument].forgetSteps(("sequences", "notations"))
-        elif "seqtitle" in items or "seqaccession" in items:
-            self.documents[self.currentDocument].forgetSteps(("sequences",))
+            document.forgetSteps(("sequences", "notations"))
 
         # set document status
-        self.documents[self.currentDocument].dirty = True
+        if edited:
+            document.dirty = True
         self.documentsPanel.updateDocumentTitle(self.currentDocument)
-
-        # update app title
-        title = "mMass - %s *" % (self.documents[self.currentDocument].title)
-        self.SetTitle(title)
+        self.updateAppTitle()
 
         # update controls
         self.updateControls()
@@ -2182,8 +2203,7 @@ class mainFrame(wx.Frame):
             self.updateNotationMarks(refresh=False)
 
             # update app title
-            title = "mMass - %s *" % (self.documents[self.currentDocument].title)
-            self.SetTitle(title)
+            self.updateAppTitle()
 
             # update controls
             self.updateControls()
@@ -3929,7 +3949,7 @@ class mainFrame(wx.Frame):
             self.currentSequence = None
             if self.sequencePanel:
                 self.sequencePanel.setData(None)
-        self.onDocumentChanged(items=items)
+        self.onDocumentChanged(items=items, edited=False)
         if "info" in items and self.documentInfoPanel:
             self.documentInfoPanel.setData(self.documents[self.currentDocument])
 
