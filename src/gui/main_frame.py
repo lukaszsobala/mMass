@@ -6023,7 +6023,8 @@ class mainFrame(wx.Frame):
         """Ask whether a text file is a profile or a peak list.
 
         Returns "profile", "peaklist" or None (not to be opened). An answer
-        given for the other text files in the queue is used without asking.
+        given for the other text files in the queue is used without asking;
+        Cancel skips them all.
         """
 
         if self.tmpTextData is not False:

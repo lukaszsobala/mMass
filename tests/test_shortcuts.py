@@ -605,21 +605,57 @@ def test_moving_the_caret_ends_the_word(typing):
     assert history.undo(field) and field.GetValue() == "abc"
 
 
-def test_cancel_is_only_for_the_file_asked_about(main):
+def test_cancel_skips_the_other_text_files_too(main):
     from gui import dlg_text_data, images
 
     if "iconDlg" not in images.lib:
         images.loadImages()
     frame = main[0]
-    for button, choice, forOthers in (
-        (wx.ID_CANCEL, None, False),
-        (dlg_text_data.ID_PEAKLIST, "peaklist", True),
+    for button, ticked, choice, forOthers in (
+        (wx.ID_CANCEL, True, None, True),
+        (wx.ID_CANCEL, False, None, True),  # like Cancel in Save All
+        (dlg_text_data.ID_PEAKLIST, True, "peaklist", True),
+        (dlg_text_data.ID_PEAKLIST, False, "peaklist", False),
     ):
         dlg = dlg_text_data.dlgTextData(frame, "/data/peaks.csv", "peaklist", others=3)
+        dlg.others_check.SetValue(ticked)
         dlg.EndModal = lambda code: None
         dlg.onButton(wx.CommandEvent(wx.wxEVT_BUTTON, button))
         assert (dlg.choice, dlg.forOthers) == (choice, forOthers)
         dlg.Destroy()
+
+
+def test_after_cancel_the_queued_text_files_are_not_asked(main, monkeypatch):
+    from types import SimpleNamespace
+
+    from gui import main_frame
+
+    shown = []
+
+    class Cancelled:
+        def __init__(self, parent, path, suggested, others):
+            shown.append(path)
+            self.choice, self.forOthers = None, True
+
+        def ShowModal(self):
+            pass
+
+        def Destroy(self):
+            pass
+
+    monkeypatch.setattr(main_frame, "dlgTextData", Cancelled)
+    monkeypatch.setattr(main_frame.mspy, "guessDataType", lambda path: "peaklist")
+    frame = SimpleNamespace(
+        tmpTextData=False,
+        tmpDocumentQueue=["a.csv", "b.csv", "c.csv"],
+        getDocumentType=lambda path: "XY",
+        closeBatchGauge=lambda: None,
+    )
+
+    answers = [main_frame.mainFrame.askTextData(frame, path) for path in frame.tmpDocumentQueue]
+
+    assert answers == [None, None, None]
+    assert shown == ["a.csv"]
 
 
 def test_typing_after_undo_drops_the_redo(typing):

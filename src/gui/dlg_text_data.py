@@ -40,8 +40,8 @@ class dlgTextData(wx.Dialog):
     same answer.
 
     After ShowModal, choice is "profile", "peaklist" or None (cancelled), and
-    forOthers whether the answer is for the other files too; Cancel is only
-    ever for this file.
+    forOthers whether the answer is for the other files too. Cancel always
+    is: like Cancel in Save All, it stops the rest, whatever the check box.
     """
 
     def __init__(self, parent, path, suggested="profile", others=0):
@@ -149,7 +149,7 @@ class dlgTextData(wx.Dialog):
             self.choice = "peaklist"
         else:
             self.choice = None
-        self.forOthers = bool(
-            self.choice is not None and self.others_check and self.others_check.GetValue()
+        self.forOthers = self.choice is None or bool(
+            self.others_check and self.others_check.GetValue()
         )
         self.EndModal(button)
