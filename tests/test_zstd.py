@@ -18,7 +18,19 @@ from mspy import numpress
 ZSTD = ("MS:1003780", "zstd compression")
 SHUFFLED_ZSTD = ("MS:1003781", "byte-shuffled zstd compression")
 DICT_ZSTD = ("MS:1003782", "dictionary-encoded zstd compression")
-NUMPRESS_ZSTD = (None, "MS-Numpress linear prediction compression followed by zstd compression")
+NUMPRESS_ZSTD = ("MS:1003783", "MS-Numpress linear prediction compression followed by zstd compression")
+
+# numpress payloads written by the reference implementation (MSNumpress.cpp,
+# through pyOpenMS), each with what it decodes to; zstd-compressed here
+NUMPRESS_REFERENCE = [
+    ("linear", "QTXUrQAAAACUE4cIi1iHCBfN9NyQXbojBVgq7zBYvruuDtebVdCiwU73",
+     [100.0, 100.01234010460607, 250.50000034947902, 250.5000101348919, 999.9999902145871,
+      1500.1234569627056, 1500.1999998602084, 3000.0]),
+    ("pic", "hxf2AW/0//8wQk8Iff//cA==",
+     [0.0, 1.0, 15.0, 16.0, 255.0, 65535.0, 1000000.0, 2147483000.0]),
+    ("slof", "QLcZAAAAAAAAAAMQHjyTn/n/",
+     [0.0, 1.0001423089183041, 12.50067556477337, 999.9209439132842, 65002.20015514358]),
+]
 
 def _shuffleBytes(raw, size):
     """The MS:1003781/2 byte shuffle of raw bytes, as OpenMS writes it."""
@@ -75,9 +87,18 @@ def _b64(raw):
         (["MS:1003780"], "zstd"),
         (["MS:1003781"], "zstd-shuffle"),
         (["MS:1003782"], "zstd-dict"),
-        # numpress followed by zstd mMass cannot decode: refused, not misread
-        (["MS-Numpress linear prediction compression followed by zstd compression"],
-         "unsupported: MS-Numpress linear prediction compression followed by zstd compression"),
+        # numpress followed by zstd (MS:1003783-85)
+        (["MS-Numpress linear prediction compression followed by zstd compression"], "linear+zstd"),
+        (["MS-Numpress positive integer compression followed by zstd compression"], "pic+zstd"),
+        (["MS-Numpress short logged float compression followed by zstd compression"], "slof+zstd"),
+        (["MS:1003783"], "linear+zstd"),
+        (["MS:1003784"], "pic+zstd"),
+        (["MS:1003785"], "slof+zstd"),
+        # older writers: two terms, numpress and zstd separately, in either order
+        (["MS-Numpress linear prediction compression", "zstd compression"], "linear+zstd"),
+        (["zstd compression", "MS-Numpress positive integer compression"], "pic+zstd"),
+
+
     ],
 )
 def test_zstd_compression_terms_combine(terms, expected):
@@ -183,7 +204,30 @@ def test_damaged_dictionary_encoded_zstd_is_refused():
         numpress.decompress(_zstd(payload), "zstd-dict", 64)
 
 
+# ---------------------------------------------------------------------------
+# numpress followed by zstd (MS:1003783-85)
+# ---------------------------------------------------------------------------
 
+
+@pytest.mark.parametrize("kind, encoded, expected", NUMPRESS_REFERENCE)
+def test_numpress_followed_by_zstd_decodes_as_the_reference(kind, encoded, expected):
+    raw = _zstd(base64.b64decode(encoded))
+
+    values = numpress.decompress(raw, kind + "+zstd")
+
+    assert isinstance(values, numpy.ndarray)  # numpress arrays decode to values
+    assert values.tolist() == expected
+
+
+@pytest.mark.parametrize("kind", ["linear", "pic", "slof"])
+def test_an_empty_numpress_zstd_array(kind):
+    assert numpress.decompress(b"", kind + "+zstd").tolist() == []
+
+
+@pytest.mark.parametrize("kind", ["linear", "slof"])
+def test_an_empty_numpress_zstd_array_as_the_reference_encoder_writes_it(kind):
+    # MSNumpress.cpp writes the fixed point alone, as 0, for no values (pic has no header)
+    assert numpress.decompress(_zstd(bytes(8)), kind + "+zstd").tolist() == []
 
 # ---------------------------------------------------------------------------
 # mzML with zstd arrays
@@ -204,7 +248,8 @@ def _array(encoded, precision, term, kind):
     )
 
 
-def _mzml(path, mzEncoded, intEncoded, count, term=SHUFFLED_ZSTD, precision=64):
+def _mzml(path, mzEncoded, intEncoded, count, term=SHUFFLED_ZSTD, precision=64, intTerm=None):
+    intTerm = intTerm or term
     path.write_text(
         '<?xml version="1.0" encoding="utf-8"?>\n'
         '<mzML xmlns="http://psi.hupo.org/ms/mzml" version="1.1.0"><run id="r"><spectrumList count="1">'
@@ -213,7 +258,7 @@ def _mzml(path, mzEncoded, intEncoded, count, term=SHUFFLED_ZSTD, precision=64):
         '<cvParam cvRef="MS" accession="MS:1000128" name="profile spectrum"/>'
         '<binaryDataArrayList count="2">%s%s</binaryDataArrayList>'
         "</spectrum></spectrumList></run></mzML>\n"
-        % (count, _array(mzEncoded, precision, term, "m/z array"), _array(intEncoded, precision, term, "intensity array"))
+        % (count, _array(mzEncoded, precision, term, "m/z array"), _array(intEncoded, precision, intTerm, "intensity array"))
     )
     return str(path)
 
@@ -272,3 +317,19 @@ def test_a_dictionary_encoded_zstd_mzml_spectrum(tmp_path):
 
     assert scan is not False
     numpy.testing.assert_array_equal(scan.profile, numpy.column_stack([mz, intensity]))
+    
+def test_a_numpress_followed_by_zstd_mzml_spectrum(tmp_path):
+    mz, intensity = NUMPRESS_REFERENCE[0], NUMPRESS_REFERENCE[1]
+    path = _mzml(
+        tmp_path / "numpress-zstd.mzML",
+        _b64(_zstd(base64.b64decode(mz[1]))),
+        _b64(_zstd(base64.b64decode(intensity[1]))),
+        8,
+        term=NUMPRESS_ZSTD,
+        intTerm=("MS:1003784", "MS-Numpress positive integer compression followed by zstd compression"),
+    )
+
+    scan = mspy.parseMZML(path).scan()
+
+    assert scan is not False
+    numpy.testing.assert_array_equal(scan.profile, numpy.column_stack([mz[2], intensity[2]]))
