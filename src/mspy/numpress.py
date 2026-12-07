@@ -24,8 +24,10 @@ stream of half-byte coded integers (high half first).
 
 Numeric arrays written by pyOpenMS >= 3.6 or msconvert --zstd are zstd
 compressed, byte-shuffled first (MS:1003781 "byte-shuffled zstd compression";
-plain zstd is MS:1003780). The shuffle is undone after decompression, so it
-needs the array's precision, which decompress() takes as an argument.
+plain zstd is MS:1003780) or dictionary-encoded (MS:1003782 "dictionary-encoded
+zstd compression": sorted distinct values plus an index per value, each part
+byte-shuffled). The transforms are undone after decompression, so they need
+the array's precision, which decompress() takes as an argument.
 
 The binary array cvParams of an mzML file are folded into one compression
 description by addCompression() and decoded by decompress().
@@ -49,6 +51,7 @@ _CV_TERMS = {
     "no compression": (None, ""),
     "zstd compression": (None, "zstd"),
     "byte-shuffled zstd compression": (None, "zstd-shuffle"),
+    "dictionary-encoded zstd compression": (None, "zstd-dict"),
     "MS:1002312": ("linear", ""),
     "MS:1002313": ("pic", ""),
     "MS:1002314": ("slof", ""),
@@ -59,10 +62,11 @@ _CV_TERMS = {
     "MS:1000576": (None, ""),
     "MS:1003780": (None, "zstd"),
     "MS:1003781": (None, "zstd-shuffle"),
+    "MS:1003782": (None, "zstd-dict"),
 }
 
 # codecs a compression description may carry after the numpress kind
-_CODECS = ("zlib", "zstd", "zstd-shuffle")
+_CODECS = ("zlib", "zstd", "zstd-shuffle", "zstd-dict")
 
 # lossy truncation that leaves plain floats, zlib compressed
 _ZLIB_ONLY = ("truncation and zlib compression", "MS:1003088")
@@ -72,8 +76,8 @@ def compressionTerm(name, accession=""):
     """Whether a binary array cvParam describes its compression.
 
     Returns (numpressKind, codec) for a known term -- codec is "", "zlib",
-    "zstd" or "zstd-shuffle" -- the string "unsupported" for a compression
-    mMass cannot decode, or None for any other cvParam.
+    "zstd", "zstd-shuffle" or "zstd-dict" -- the string "unsupported" for a
+    compression mMass cannot decode, or None for any other cvParam.
     """
 
     for key in (accession, name):
@@ -90,9 +94,9 @@ def addCompression(current, name, accession=""):
     """Fold one cvParam into an array's compression description.
 
     The description is None (no compression), a codec ("zlib", "zstd",
-    "zstd-shuffle"), a numpress kind ("linear", "pic", "slof"), a kind
-    followed by "+" and a codec, or "unsupported: <term>". Returns current
-    unchanged for other cvParams.
+    "zstd-shuffle", "zstd-dict"), a numpress kind ("linear", "pic", "slof"), a
+    kind followed by "+" and a codec, or "unsupported: <term>". Returns
+    current unchanged for other cvParams.
     """
 
     term = compressionTerm(name, accession)
@@ -149,6 +153,8 @@ def decompress(raw, compression, precision=None):
     kind, codec = _split(compression)
     if kind is not None and not raw:  # an empty array, as encoders write it
         return numpy.empty(0)
+    if not raw and codec.startswith("zstd"):  # encoders write no frame at all
+        return raw
     if codec == "zlib":
         raw = zlib.decompress(raw)
     elif codec == "zstd":
@@ -157,6 +163,10 @@ def decompress(raw, compression, precision=None):
         if precision is None:
             raise ValueError("byte-shuffled zstd data needs the array's precision")
         raw = _unshuffle(_zstdDecompress(raw), precision // 8)
+    elif codec == "zstd-dict":
+        if precision is None:
+            raise ValueError("dictionary-encoded zstd data needs the array's precision")
+        raw = _dictDecode(_zstdDecompress(raw), precision // 8)
     if kind is None:
         return raw
 
@@ -191,6 +201,43 @@ def _unshuffle(raw, size):
     data = numpy.frombuffer(raw, dtype=numpy.uint8).reshape(size, count)
     return numpy.ascontiguousarray(data.T).tobytes()
 
+
+_INDEX_DTYPES = {1: "<u1", 2: "<u2", 4: "<u4", 8: "<u8"}
+
+
+def _dictDecode(raw, size):
+    """Array bytes of a dictionary-encoded zstd buffer (MS:1003782).
+
+    The zstd-decompressed buffer holds a little-endian uint64 offset of the
+    index array, a little-endian uint64 count of distinct values, the sorted
+    distinct values byte-shuffled, then one index per array value,
+    byte-shuffled. size is the byte size of one value.
+    """
+
+    if len(raw) < 16:
+        raise ValueError("dictionary-encoded zstd data is too short for its header")
+    offset, count = map(int, numpy.frombuffer(raw[:16], dtype="<u8"))
+    if not 16 <= offset <= len(raw):
+        raise ValueError("dictionary-encoded zstd data has a damaged dictionary")
+    valuesBytes, indexBytes = offset - 16, len(raw) - offset
+    if valuesBytes % size or valuesBytes // size != count:
+        raise ValueError("dictionary-encoded zstd data has a damaged dictionary")
+    # the index width is the smallest that can hold count, and must divide the
+    # index region (encoders pad the dictionary so every reader agrees on it)
+    width = 0
+    for candidate in (1, 2, 4, 8):
+        if count < (1 << (8 * candidate)) and indexBytes % candidate == 0:
+            width = candidate
+            break
+    if not width:
+        raise ValueError("dictionary-encoded zstd data has a damaged index array")
+    values = numpy.frombuffer(
+        _unshuffle(raw[16:offset], size), dtype="<f4" if size == 4 else "<f8"
+    )
+    indices = numpy.frombuffer(_unshuffle(raw[offset:], width), dtype=_INDEX_DTYPES[width])
+    if (indices >= count).any():
+        raise ValueError("dictionary-encoded zstd data is damaged")
+    return values[indices].tobytes()
 
 
 def _fixedPoint(data):
