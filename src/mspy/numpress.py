@@ -22,6 +22,11 @@ by zlib. This follows the reference implementation, MSNumpress.cpp: a fixed
 point stored as a big-endian double, then either little-endian integers or a
 stream of half-byte coded integers (high half first).
 
+Numeric arrays written by pyOpenMS >= 3.6 or msconvert --zstd are zstd
+compressed, byte-shuffled first (MS:1003781 "byte-shuffled zstd compression";
+plain zstd is MS:1003780). The shuffle is undone after decompression, so it
+needs the array's precision, which decompress() takes as an argument.
+
 The binary array cvParams of an mzML file are folded into one compression
 description by addCompression() and decoded by decompress().
 """
@@ -29,27 +34,35 @@ description by addCompression() and decoded by decompress().
 import zlib
 
 import numpy
+import zstandard
 from numba import njit
 
-# compression cvParams, by name and by accession: (numpress kind, zlib after)
+# compression cvParams, by name and by accession: (numpress kind, codec after)
 _CV_TERMS = {
-    "MS-Numpress linear prediction compression": ("linear", False),
-    "MS-Numpress positive integer compression": ("pic", False),
-    "MS-Numpress short logged float compression": ("slof", False),
-    "MS-Numpress linear prediction compression followed by zlib compression": ("linear", True),
-    "MS-Numpress positive integer compression followed by zlib compression": ("pic", True),
-    "MS-Numpress short logged float compression followed by zlib compression": ("slof", True),
-    "zlib compression": (None, True),
-    "no compression": (None, False),
-    "MS:1002312": ("linear", False),
-    "MS:1002313": ("pic", False),
-    "MS:1002314": ("slof", False),
-    "MS:1002746": ("linear", True),
-    "MS:1002747": ("pic", True),
-    "MS:1002748": ("slof", True),
-    "MS:1000574": (None, True),
-    "MS:1000576": (None, False),
+    "MS-Numpress linear prediction compression": ("linear", ""),
+    "MS-Numpress positive integer compression": ("pic", ""),
+    "MS-Numpress short logged float compression": ("slof", ""),
+    "MS-Numpress linear prediction compression followed by zlib compression": ("linear", "zlib"),
+    "MS-Numpress positive integer compression followed by zlib compression": ("pic", "zlib"),
+    "MS-Numpress short logged float compression followed by zlib compression": ("slof", "zlib"),
+    "zlib compression": (None, "zlib"),
+    "no compression": (None, ""),
+    "zstd compression": (None, "zstd"),
+    "byte-shuffled zstd compression": (None, "zstd-shuffle"),
+    "MS:1002312": ("linear", ""),
+    "MS:1002313": ("pic", ""),
+    "MS:1002314": ("slof", ""),
+    "MS:1002746": ("linear", "zlib"),
+    "MS:1002747": ("pic", "zlib"),
+    "MS:1002748": ("slof", "zlib"),
+    "MS:1000574": (None, "zlib"),
+    "MS:1000576": (None, ""),
+    "MS:1003780": (None, "zstd"),
+    "MS:1003781": (None, "zstd-shuffle"),
 }
+
+# codecs a compression description may carry after the numpress kind
+_CODECS = ("zlib", "zstd", "zstd-shuffle")
 
 # lossy truncation that leaves plain floats, zlib compressed
 _ZLIB_ONLY = ("truncation and zlib compression", "MS:1003088")
@@ -58,15 +71,16 @@ _ZLIB_ONLY = ("truncation and zlib compression", "MS:1003088")
 def compressionTerm(name, accession=""):
     """Whether a binary array cvParam describes its compression.
 
-    Returns (numpressKind, zlib) for a known term, the string "unsupported"
-    for a compression mMass cannot decode, or None for any other cvParam.
+    Returns (numpressKind, codec) for a known term -- codec is "", "zlib",
+    "zstd" or "zstd-shuffle" -- the string "unsupported" for a compression
+    mMass cannot decode, or None for any other cvParam.
     """
 
     for key in (accession, name):
         if key in _CV_TERMS:
             return _CV_TERMS[key]
         if key in _ZLIB_ONLY:
-            return (None, True)
+            return (None, "zlib")
     if "compression" in name.lower():
         return "unsupported"
     return None
@@ -75,9 +89,10 @@ def compressionTerm(name, accession=""):
 def addCompression(current, name, accession=""):
     """Fold one cvParam into an array's compression description.
 
-    The description is None (no compression), "zlib", a numpress kind
-    ("linear", "pic", "slof"), a kind followed by "+zlib", or
-    "unsupported: <term>". Returns current unchanged for other cvParams.
+    The description is None (no compression), a codec ("zlib", "zstd",
+    "zstd-shuffle"), a numpress kind ("linear", "pic", "slof"), a kind
+    followed by "+" and a codec, or "unsupported: <term>". Returns current
+    unchanged for other cvParams.
     """
 
     term = compressionTerm(name, accession)
@@ -88,25 +103,28 @@ def addCompression(current, name, accession=""):
     if current is not None and current.startswith("unsupported"):
         return current
 
-    kind, withZlib = term
-    if kind is None and not withZlib:  # "no compression"
+    kind, codec = term
+    if kind is None and not codec:  # "no compression"
         return current
-    currentKind, currentZlib = _split(current)
+    currentKind, currentCodec = _split(current)
     kind = kind or currentKind
-    withZlib = withZlib or currentZlib
+    codec = codec or currentCodec
     if kind is None:
-        return "zlib" if withZlib else None
-    return kind + "+zlib" if withZlib else kind
+        return codec or None
+    return kind + "+" + codec if codec else kind
 
 
 def _split(compression):
-    """(numpress kind or None, zlib) of a compression description."""
+    """(numpress kind or None, codec) of a compression description."""
 
     if not compression:
-        return None, False
-    parts = compression.split("+")
-    kind = None if parts[0] == "zlib" else parts[0]
-    return kind, "zlib" in parts
+        return None, ""
+    kind, sep, codec = compression.partition("+")
+    if sep:
+        return kind, codec
+    if compression in _CODECS:
+        return None, compression
+    return compression, ""
 
 
 def isNumpress(compression):
@@ -115,22 +133,30 @@ def isNumpress(compression):
     return _split(compression)[0] is not None
 
 
-def decompress(raw, compression):
-    """Bytes of an array after zlib; float64 values for numpress.
+def decompress(raw, compression, precision=None):
+    """Bytes of an array after its codec; float64 values for numpress.
 
     raw is the base64-decoded content. Returns bytes when the array is not
     numpress-coded (the caller reads them at the array's precision).
-    Raises ValueError for an unsupported or damaged array.
+    precision (32 or 64) is needed to undo the byte shuffle of a
+    byte-shuffled zstd array. Raises ValueError for an unsupported or
+    damaged array.
     """
 
     if compression and compression.startswith("unsupported"):
         raise ValueError("binary data uses an %s" % compression.replace(": ", " compression: ", 1))
 
-    kind, withZlib = _split(compression)
+    kind, codec = _split(compression)
     if kind is not None and not raw:  # an empty array, as encoders write it
         return numpy.empty(0)
-    if withZlib:
+    if codec == "zlib":
         raw = zlib.decompress(raw)
+    elif codec == "zstd":
+        raw = _zstdDecompress(raw)
+    elif codec == "zstd-shuffle":
+        if precision is None:
+            raise ValueError("byte-shuffled zstd data needs the array's precision")
+        raw = _unshuffle(_zstdDecompress(raw), precision // 8)
     if kind is None:
         return raw
 
@@ -144,6 +170,27 @@ def decompress(raw, compression):
 
 # DECODERS
 # --------
+
+def _zstdDecompress(raw):
+    decompressor = zstandard.ZstdDecompressor().decompressobj()
+    try:
+        out = decompressor.decompress(raw)
+    except zstandard.ZstdError as error:
+        raise ValueError("zstd compressed data is damaged") from error
+    if not decompressor.eof:  # the frame ends before its last block
+        raise ValueError("zstd compressed data is damaged")
+    return out
+
+
+def _unshuffle(raw, size):
+    """Undo the MS:1003781 byte shuffle: byte p of every value first, p = 0..size-1."""
+
+    count, rest = divmod(len(raw), size)
+    if rest:
+        raise ValueError("byte-shuffled zstd data is not a whole number of values")
+    data = numpy.frombuffer(raw, dtype=numpy.uint8).reshape(size, count)
+    return numpy.ascontiguousarray(data.T).tobytes()
+
 
 
 def _fixedPoint(data):

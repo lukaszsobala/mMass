@@ -265,13 +265,14 @@ class parseMZML:
     # ----
 
     def _decodeArray(self, encoded, compression, precision):
-        """Decode a single base64 binary array: plain or zlib compressed
-        little-endian floats, or MS-Numpress (see numpress.addCompression).
+        """Decode a single base64 binary array: plain, zlib or zstd (plain or
+        byte-shuffled) compressed little-endian floats, or MS-Numpress (see
+        numpress.addCompression).
 
         Raises ValueError for a compression mMass cannot decode.
         """
 
-        raw = numpress.decompress(base64.b64decode(encoded), compression)
+        raw = numpress.decompress(base64.b64decode(encoded), compression, precision)
         if not isinstance(raw, bytes):
             return raw
 

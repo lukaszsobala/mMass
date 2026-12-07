@@ -1,0 +1,203 @@
+"""Zstd compressed mzML binary arrays: plain (MS:1003780) and byte-shuffled (MS:1003781).
+
+pyOpenMS >= 3.6 (setZstdCompression) and msconvert --zstd write numeric arrays
+byte-shuffled and then zstd compressed; the shuffle puts byte p of every value
+first, for p in 0..size-1, the way OpenMS's Shuffle does. These tests need only
+mspy.
+"""
+
+import base64
+
+import numpy
+import pytest
+import zstandard
+
+import mspy
+from mspy import numpress
+
+ZSTD = ("MS:1003780", "zstd compression")
+SHUFFLED_ZSTD = ("MS:1003781", "byte-shuffled zstd compression")
+DICT_ZSTD = ("MS:1003782", "dictionary-encoded zstd compression")
+NUMPRESS_ZSTD = (None, "MS-Numpress linear prediction compression followed by zstd compression")
+
+
+def _shuffle(values, precision):
+    """The MS:1003781 byte shuffle of a float array, as OpenMS writes it."""
+
+    size = precision // 8
+    dtype = "<f4" if precision == 32 else "<f8"
+    raw = numpy.asarray(values, dtype=dtype).tobytes()
+    data = numpy.frombuffer(raw, dtype=numpy.uint8).reshape(-1, size)
+    return numpy.ascontiguousarray(data.T).tobytes()
+
+
+def _zstd(raw):
+    return zstandard.ZstdCompressor().compress(raw)
+
+
+def _b64(raw):
+    return base64.b64encode(raw).decode()
+
+
+# ---------------------------------------------------------------------------
+# compression terms
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "terms, expected",
+    [
+        ([], None),
+        (["no compression"], None),
+        (["zlib compression"], "zlib"),
+        (["zstd compression"], "zstd"),
+        (["byte-shuffled zstd compression"], "zstd-shuffle"),
+        # by accession, with any name
+        (["MS:1003780"], "zstd"),
+        (["MS:1003781"], "zstd-shuffle"),
+        # zstd mMass cannot decode: refused, not misread
+        (["dictionary-encoded zstd compression"], "unsupported: dictionary-encoded zstd compression"),
+        (["MS-Numpress linear prediction compression followed by zstd compression"],
+         "unsupported: MS-Numpress linear prediction compression followed by zstd compression"),
+    ],
+)
+def test_zstd_compression_terms_combine(terms, expected):
+    compression = None
+    for term in terms:
+        compression = numpress.addCompression(compression, term)
+
+    assert compression == expected
+
+
+# ---------------------------------------------------------------------------
+# decompress()
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("precision", [32, 64])
+def test_a_byte_shuffled_zstd_array_decodes(precision):
+    # an odd count, so a wrongly transposed shuffle cannot pass
+    values = numpy.linspace(100.0, 2000.0, 257) ** 1.5
+    raw = _zstd(_shuffle(values, precision))
+
+    out = numpress.decompress(raw, "zstd-shuffle", precision)
+
+    dtype = "<f4" if precision == 32 else "<f8"
+    assert isinstance(out, bytes)
+    numpy.testing.assert_array_equal(numpy.frombuffer(out, dtype=dtype), values.astype(dtype))
+
+
+def test_a_plain_zstd_array_decodes():
+    values = numpy.linspace(50.0, 500.0, 64)
+    raw = _zstd(values.astype("<f8").tobytes())
+
+    out = numpress.decompress(raw, "zstd")
+
+    assert out == values.astype("<f8").tobytes()
+
+
+def test_byte_shuffled_zstd_without_the_precision_is_refused():
+    raw = _zstd(_shuffle(numpy.arange(10.0), 64))
+
+    with pytest.raises(ValueError, match="precision"):
+        numpress.decompress(raw, "zstd-shuffle")
+
+
+def test_damaged_zstd_data_is_refused():
+    with pytest.raises(ValueError, match="zstd compressed data is damaged"):
+        numpress.decompress(b"not a zstd frame", "zstd")
+    with pytest.raises(ValueError, match="zstd compressed data is damaged"):
+        numpress.decompress(_zstd(_shuffle(numpy.arange(10.0), 64))[:-4], "zstd-shuffle", 64)
+
+
+def test_a_shuffled_array_whose_length_is_not_a_whole_number_of_values_is_refused():
+    raw = _zstd(_shuffle(numpy.arange(10.0), 64) + b"x")
+
+    with pytest.raises(ValueError, match="whole number of values"):
+        numpress.decompress(raw, "zstd-shuffle", 64)
+
+
+# ---------------------------------------------------------------------------
+# mzML with zstd arrays
+# ---------------------------------------------------------------------------
+
+
+def _array(encoded, precision, term, kind):
+    accession, name = term
+    precisionName = "64-bit float" if precision == 64 else "32-bit float"
+    precisionAccession = "MS:1000523" if precision == 64 else "MS:1000522"
+    arrayAccession = "MS:1000514" if kind == "m/z array" else "MS:1000515"
+    return (
+        '<binaryDataArray encodedLength="%d"><cvParam cvRef="MS" accession="%s" name="%s"/>'
+        '<cvParam cvRef="MS" accession="%s" name="%s"/>'
+        '<cvParam cvRef="MS" accession="%s" name="%s"/>'
+        "<binary>%s</binary></binaryDataArray>"
+        % (len(encoded), precisionAccession, precisionName, accession, name, arrayAccession, kind, encoded)
+    )
+
+
+def _mzml(path, mzEncoded, intEncoded, count, term=SHUFFLED_ZSTD, precision=64):
+    path.write_text(
+        '<?xml version="1.0" encoding="utf-8"?>\n'
+        '<mzML xmlns="http://psi.hupo.org/ms/mzml" version="1.1.0"><run id="r"><spectrumList count="1">'
+        '<spectrum index="0" id="scan=1" defaultArrayLength="%d">'
+        '<cvParam cvRef="MS" accession="MS:1000511" name="ms level" value="1"/>'
+        '<cvParam cvRef="MS" accession="MS:1000128" name="profile spectrum"/>'
+        '<binaryDataArrayList count="2">%s%s</binaryDataArrayList>'
+        "</spectrum></spectrumList></run></mzML>\n"
+        % (count, _array(mzEncoded, precision, term, "m/z array"), _array(intEncoded, precision, term, "intensity array"))
+    )
+    return str(path)
+
+
+@pytest.mark.parametrize("precision", [32, 64])
+def test_a_byte_shuffled_zstd_mzml_spectrum(tmp_path, precision):
+    mz = numpy.linspace(400.0, 410.0, 200)
+    intensity = 1000.0 * numpy.exp(-0.5 * ((mz - 405.0) / 0.05) ** 2)
+    path = _mzml(
+        tmp_path / "shuffled.mzML",
+        _b64(_zstd(_shuffle(mz, precision))),
+        _b64(_zstd(_shuffle(intensity, precision))),
+        len(mz),
+        term=SHUFFLED_ZSTD,
+        precision=precision,
+    )
+
+    scan = mspy.parseMZML(path).scan()
+
+    assert scan is not False
+    dtype = numpy.float32 if precision == 32 else numpy.float64
+    numpy.testing.assert_array_equal(
+        scan.profile, numpy.column_stack([mz, intensity]).astype(dtype).astype(numpy.float64)
+    )
+
+
+def test_a_plain_zstd_mzml_spectrum(tmp_path):
+    mz = numpy.linspace(400.0, 410.0, 50)
+    intensity = numpy.linspace(1.0, 100.0, 50)
+    path = _mzml(
+        tmp_path / "plain.mzML",
+        _b64(_zstd(mz.astype("<f8").tobytes())),
+        _b64(_zstd(intensity.astype("<f8").tobytes())),
+        len(mz),
+        term=ZSTD,
+    )
+
+    scan = mspy.parseMZML(path).scan()
+
+    assert scan is not False
+    numpy.testing.assert_array_equal(scan.profile, numpy.column_stack([mz, intensity]))
+
+
+def test_a_dictionary_zstd_mzml_is_refused_not_misread(tmp_path):
+    mz = numpy.linspace(400.0, 410.0, 50)
+    path = _mzml(
+        tmp_path / "dict.mzML",
+        _b64(_zstd(mz.astype("<f8").tobytes())),
+        _b64(_zstd(mz.astype("<f8").tobytes())),
+        len(mz),
+        term=DICT_ZSTD,
+    )
+
+    with pytest.raises(ValueError, match="unsupported compression: dictionary-encoded zstd"):
+        mspy.parseMZML(path).scan()
