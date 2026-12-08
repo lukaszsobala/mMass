@@ -222,10 +222,10 @@ class parseMZML:
 
         # decode arrays
         mzData = self._decodeArray(
-            scanData["mzData"], scanData["mzCompression"], scanData["mzPrecision"]
+            scanData["mzData"], scanData["mzCompression"], scanData["mzPrecision"], scanData["pointsCount"]
         )
         intData = self._decodeArray(
-            scanData["intData"], scanData["intCompression"], scanData["intPrecision"]
+            scanData["intData"], scanData["intCompression"], scanData["intPrecision"], scanData["pointsCount"]
         )
 
         # format
@@ -264,15 +264,16 @@ class parseMZML:
 
     # ----
 
-    def _decodeArray(self, encoded, compression, precision):
-        """Decode a single base64 binary array: plain, zlib or zstd (plain or
-        byte-shuffled) compressed little-endian floats, or MS-Numpress (see
-        numpress.addCompression).
+    def _decodeArray(self, encoded, compression, precision, count=None):
+        """Decode a single base64 binary array: plain, zlib or zstd (plain,
+        byte-shuffled or dictionary-encoded) compressed little-endian floats,
+        or MS-Numpress (see numpress.addCompression). count is the array's
+        expected element count, when the spectrum states one.
 
         Raises ValueError for a compression mMass cannot decode.
         """
 
-        raw = numpress.decompress(base64.b64decode(encoded), compression, precision)
+        raw = numpress.decompress(base64.b64decode(encoded), compression, precision, count)
         if not isinstance(raw, bytes):
             return raw
 

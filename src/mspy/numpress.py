@@ -143,14 +143,16 @@ def isNumpress(compression):
     return _split(compression)[0] is not None
 
 
-def decompress(raw, compression, precision=None):
+def decompress(raw, compression, precision=None, count=None):
     """Bytes of an array after its codec; float64 values for numpress.
 
     raw is the base64-decoded content. Returns bytes when the array is not
     numpress-coded (the caller reads them at the array's precision).
     precision (32 or 64) is needed to undo the byte shuffle of a
-    byte-shuffled zstd array. Raises ValueError for an unsupported or
-    damaged array.
+    byte-shuffled zstd array. count, the array's expected element count
+    (the spectrum's defaultArrayLength), fixes the index width of a
+    dictionary-encoded zstd array. Raises ValueError for an unsupported
+    or damaged array.
     """
 
     if compression and compression.startswith("unsupported"):
@@ -172,7 +174,7 @@ def decompress(raw, compression, precision=None):
     elif codec == "zstd-dict":
         if precision is None:
             raise ValueError("dictionary-encoded zstd data needs the array's precision")
-        raw = _dictDecode(_zstdDecompress(raw), precision // 8)
+        raw = _dictDecode(_zstdDecompress(raw), precision // 8, count)
     if kind is None:
         return raw
 
@@ -188,15 +190,19 @@ def decompress(raw, compression, precision=None):
 # --------
 
 def _zstdDecompress(raw):
-    decompressor = zstandard.ZstdDecompressor().decompressobj()
-    try:
-        out = decompressor.decompress(raw)
-    except zstandard.ZstdError as error:
-        raise ValueError("zstd compressed data is damaged") from error
-    if not decompressor.eof:  # the frame ends before its last block
-        raise ValueError("zstd compressed data is damaged")
-    return out
-
+    # a valid zstd stream may hold several concatenated frames (RFC 8878 §3.1)
+    out = []
+    data = raw
+    while data:
+        decompressor = zstandard.ZstdDecompressor().decompressobj()
+        try:
+            out.append(decompressor.decompress(data))
+        except zstandard.ZstdError as error:
+            raise ValueError("zstd compressed data is damaged") from error
+        if not decompressor.eof:  # the frame ends before its last block
+            raise ValueError("zstd compressed data is damaged")
+        data = decompressor.unused_data
+    return b"".join(out)
 
 def _unshuffle(raw, size):
     """Undo the MS:1003781 byte shuffle: byte p of every value first, p = 0..size-1."""
@@ -211,37 +217,51 @@ def _unshuffle(raw, size):
 _INDEX_DTYPES = {1: "<u1", 2: "<u2", 4: "<u4", 8: "<u8"}
 
 
-def _dictDecode(raw, size):
+def _dictDecode(raw, size, count=None):
     """Array bytes of a dictionary-encoded zstd buffer (MS:1003782).
 
     The zstd-decompressed buffer holds a little-endian uint64 offset of the
     index array, a little-endian uint64 count of distinct values, the sorted
     distinct values byte-shuffled, then one index per array value,
-    byte-shuffled. size is the byte size of one value.
+    byte-shuffled. size is the byte size of one value. count, the array's
+    expected element count, fixes the index width: encoders disagree at the
+    256/65536-value boundaries, so with count known the width is the index
+    region length divided by count, validated against the dictionary size.
     """
 
     if len(raw) < 16:
         raise ValueError("dictionary-encoded zstd data is too short for its header")
-    offset, count = map(int, numpy.frombuffer(raw[:16], dtype="<u8"))
+    offset, nValues = map(int, numpy.frombuffer(raw[:16], dtype="<u8"))
     if not 16 <= offset <= len(raw):
         raise ValueError("dictionary-encoded zstd data has a damaged dictionary")
     valuesBytes, indexBytes = offset - 16, len(raw) - offset
-    if valuesBytes % size or valuesBytes // size != count:
+    if valuesBytes % size or valuesBytes // size != nValues:
         raise ValueError("dictionary-encoded zstd data has a damaged dictionary")
-    # the index width is the smallest that can hold count, and must divide the
-    # index region (encoders pad the dictionary so every reader agrees on it)
-    width = 0
-    for candidate in (1, 2, 4, 8):
-        if count < (1 << (8 * candidate)) and indexBytes % candidate == 0:
-            width = candidate
-            break
-    if not width:
-        raise ValueError("dictionary-encoded zstd data has a damaged index array")
+    if count is not None:
+        if not count:
+            if indexBytes:
+                raise ValueError("dictionary-encoded zstd data has a damaged index array")
+            return b""
+        if indexBytes % count:
+            raise ValueError("dictionary-encoded zstd data has a damaged index array")
+        width = indexBytes // count
+        if width not in _INDEX_DTYPES or nValues > (1 << (8 * width)):
+            raise ValueError("dictionary-encoded zstd data has a damaged index array")
+    else:
+        # without the element count, the smallest width that can hold the
+        # dictionary and divides the index region
+        width = 0
+        for candidate in (1, 2, 4, 8):
+            if nValues < (1 << (8 * candidate)) and indexBytes % candidate == 0:
+                width = candidate
+                break
+        if not width:
+            raise ValueError("dictionary-encoded zstd data has a damaged index array")
     values = numpy.frombuffer(
         _unshuffle(raw[16:offset], size), dtype="<f4" if size == 4 else "<f8"
     )
     indices = numpy.frombuffer(_unshuffle(raw[offset:], width), dtype=_INDEX_DTYPES[width])
-    if (indices >= count).any():
+    if (indices >= nValues).any():
         raise ValueError("dictionary-encoded zstd data is damaged")
     return values[indices].tobytes()
 

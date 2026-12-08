@@ -32,6 +32,7 @@ NUMPRESS_REFERENCE = [
      [0.0, 1.0001423089183041, 12.50067556477337, 999.9209439132842, 65002.20015514358]),
 ]
 
+
 def _shuffleBytes(raw, size):
     """The MS:1003781/2 byte shuffle of raw bytes, as OpenMS writes it."""
 
@@ -41,19 +42,27 @@ def _shuffleBytes(raw, size):
 
 def _shuffle(values, precision):
     """The MS:1003781 byte shuffle of a float array, as OpenMS writes it."""
+
     dtype = "<f4" if precision == 32 else "<f8"
     return _shuffleBytes(numpy.asarray(values, dtype=dtype).tobytes(), precision // 8)
 
 
-def _dict_encode(values, precision):
-    """The MS:1003782 dictionary encoding of a float array, as OpenMS writes it."""
+def _dict_encode(values, precision, oneByteAt256=False):
+    """The MS:1003782 dictionary encoding of a float array, as OpenMS writes it.
+
+    oneByteAt256 writes one-byte indices for exactly 256 distinct values, the
+    boundary convention of mzdata instead of OpenMS's two-byte one.
+    """
 
     size = precision // 8
     dtype = "<f4" if precision == 32 else "<f8"
     values = numpy.asarray(values, dtype=dtype)
     distinct = numpy.unique(values)
     count = len(distinct)
-    width = 1 if count < 1 << 8 else 2 if count < 1 << 16 else 4 if count < 1 << 32 else 8
+    if oneByteAt256:
+        width = 1 if count <= 1 << 8 else 2 if count <= 1 << 16 else 4 if count <= 1 << 32 else 8
+    else:
+        width = 1 if count < 1 << 8 else 2 if count < 1 << 16 else 4 if count < 1 << 32 else 8
     indices = numpy.searchsorted(distinct, values).astype(
         {1: "<u1", 2: "<u2", 4: "<u4", 8: "<u8"}[width]
     )
@@ -97,8 +106,6 @@ def _b64(raw):
         # older writers: two terms, numpress and zstd separately, in either order
         (["MS-Numpress linear prediction compression", "zstd compression"], "linear+zstd"),
         (["zstd compression", "MS-Numpress positive integer compression"], "pic+zstd"),
-
-
     ],
 )
 def test_zstd_compression_terms_combine(terms, expected):
@@ -150,12 +157,33 @@ def test_damaged_zstd_data_is_refused():
         numpress.decompress(_zstd(_shuffle(numpy.arange(10.0), 64))[:-4], "zstd-shuffle", 64)
 
 
+def test_concatenated_zstd_frames_all_decode():
+    # several frames are valid zstd data (RFC 8878 §3.1) and all count
+    first = numpy.linspace(1.0, 100.0, 64).astype("<f8").tobytes()
+    second = numpy.linspace(101.0, 200.0, 64).astype("<f8").tobytes()
+
+    assert numpress.decompress(_zstd(first) + _zstd(second), "zstd") == first + second
+
+    values = numpy.linspace(1.0, 300.0, 128)
+    shuffled = _shuffle(values, 64)
+    out = numpress.decompress(_zstd(shuffled[:512]) + _zstd(shuffled[512:]), "zstd-shuffle", 64)
+    numpy.testing.assert_array_equal(numpy.frombuffer(out, dtype="<f8"), values)
+
+
+def test_a_truncated_second_zstd_frame_is_refused():
+    frames = _zstd(numpy.arange(8.0).tobytes()) + _zstd(numpy.arange(8.0).tobytes())[:-4]
+
+    with pytest.raises(ValueError, match="zstd compressed data is damaged"):
+        numpress.decompress(frames, "zstd")
+
+
 def test_a_shuffled_array_whose_length_is_not_a_whole_number_of_values_is_refused():
     raw = _zstd(_shuffle(numpy.arange(10.0), 64) + b"x")
 
     with pytest.raises(ValueError, match="whole number of values"):
         numpress.decompress(raw, "zstd-shuffle", 64)
-        
+
+
 def test_empty_zstd_arrays_decode_as_empty():
     # encoders write no zstd frame at all for an empty array
     assert numpress.decompress(b"", "zstd") == b""
@@ -178,12 +206,25 @@ def test_a_dictionary_encoded_zstd_array_decodes(precision):
 
 @pytest.mark.parametrize("count", [255, 256, 65535, 65536])
 def test_dictionary_index_width_boundaries(count):
-    # 8-bit indices up to 255 distinct values, 16-bit from 256 on
+    # without the element count: 8-bit indices up to 255 distinct values, 16-bit from 256 on
     distinct = numpy.arange(count, dtype=numpy.float64)
     values = numpy.resize(distinct, count + 5)
     raw = _dict_encode(values, 64)
 
     out = numpress.decompress(raw, "zstd-dict", 64)
+
+    numpy.testing.assert_array_equal(numpy.frombuffer(out, dtype="<f8"), values)
+
+
+@pytest.mark.parametrize("oneByteAt256", [False, True])
+def test_dictionary_width_at_the_256_boundary_comes_from_the_array_length(oneByteAt256):
+    # 256 distinct values: OpenMS writes two-byte indices, mzdata one-byte;
+    # with the element count known, both decode
+    distinct = numpy.arange(256, dtype=numpy.float64)
+    values = numpy.resize(distinct, 300)
+    raw = _dict_encode(values, 64, oneByteAt256=oneByteAt256)
+
+    out = numpress.decompress(raw, "zstd-dict", 64, count=len(values))
 
     numpy.testing.assert_array_equal(numpy.frombuffer(out, dtype="<f8"), values)
 
@@ -196,7 +237,7 @@ def test_dictionary_encoded_zstd_without_the_precision_is_refused():
 def test_damaged_dictionary_encoded_zstd_is_refused():
     # a header cut short is refused, whichever of the two header checks fires
     with pytest.raises(ValueError, match="too short|damaged dictionary"):
-        numpress.decompress(_zstd(b"\\x00" * 8), "zstd-dict", 64)
+        numpress.decompress(_zstd(b"\x00" * 8), "zstd-dict", 64)
     # one distinct value, but an index of 5 into a dictionary of one
     header = numpy.array([16 + 8, 1], dtype="<u8").tobytes()
     payload = header + _shuffle(numpy.array([1.0]), 64) + _shuffleBytes(numpy.array([5], dtype="<u1").tobytes(), 1)
@@ -228,6 +269,7 @@ def test_an_empty_numpress_zstd_array(kind):
 def test_an_empty_numpress_zstd_array_as_the_reference_encoder_writes_it(kind):
     # MSNumpress.cpp writes the fixed point alone, as 0, for no values (pic has no header)
     assert numpress.decompress(_zstd(bytes(8)), kind + "+zstd").tolist() == []
+
 
 # ---------------------------------------------------------------------------
 # mzML with zstd arrays
@@ -317,7 +359,8 @@ def test_a_dictionary_encoded_zstd_mzml_spectrum(tmp_path):
 
     assert scan is not False
     numpy.testing.assert_array_equal(scan.profile, numpy.column_stack([mz, intensity]))
-    
+
+
 def test_a_numpress_followed_by_zstd_mzml_spectrum(tmp_path):
     mz, intensity = NUMPRESS_REFERENCE[0], NUMPRESS_REFERENCE[1]
     path = _mzml(
@@ -333,3 +376,22 @@ def test_a_numpress_followed_by_zstd_mzml_spectrum(tmp_path):
 
     assert scan is not False
     numpy.testing.assert_array_equal(scan.profile, numpy.column_stack([mz[2], intensity[2]]))
+
+
+def test_a_dictionary_mzml_with_256_distinct_values_and_one_byte_indices(tmp_path):
+    # mzdata's boundary convention: one-byte indices for 256 distinct values;
+    # the parser passes defaultArrayLength so the width is unambiguous
+    mz = numpy.linspace(400.0, 410.0, 256)
+    intensity = numpy.arange(256, dtype=numpy.float64)
+    path = _mzml(
+        tmp_path / "dict256.mzML",
+        _b64(_dict_encode(mz, 64)),
+        _b64(_dict_encode(intensity, 64, oneByteAt256=True)),
+        256,
+        term=DICT_ZSTD,
+    )
+
+    scan = mspy.parseMZML(path).scan()
+
+    assert scan is not False
+    numpy.testing.assert_array_equal(scan.profile, numpy.column_stack([mz, intensity]))
