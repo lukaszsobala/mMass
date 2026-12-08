@@ -36,7 +36,7 @@ description by addCompression() and decoded by decompress().
 import zlib
 
 import numpy
-import zstandard
+from compression import zstd
 from numba import njit
 
 # compression cvParams, by name and by accession: (numpress kind, codec after)
@@ -190,19 +190,10 @@ def decompress(raw, compression, precision=None, count=None):
 # --------
 
 def _zstdDecompress(raw):
-    # a valid zstd stream may hold several concatenated frames (RFC 8878 §3.1)
-    out = []
-    data = raw
-    while data:
-        decompressor = zstandard.ZstdDecompressor().decompressobj()
-        try:
-            out.append(decompressor.decompress(data))
-        except zstandard.ZstdError as error:
-            raise ValueError("zstd compressed data is damaged") from error
-        if not decompressor.eof:  # the frame ends before its last block
-            raise ValueError("zstd compressed data is damaged")
-        data = decompressor.unused_data
-    return b"".join(out)
+    try:
+        return zstd.decompress(raw)
+    except zstd.ZstdError as error:
+        raise ValueError("zstd compressed data is damaged") from error
 
 def _unshuffle(raw, size):
     """Undo the MS:1003781 byte shuffle: byte p of every value first, p = 0..size-1."""
