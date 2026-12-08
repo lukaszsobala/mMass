@@ -2842,18 +2842,22 @@ class mainFrame(wx.Frame):
             self.onDocumentEnable(docIndex)
         self.documentsPanel.selectDocument(docIndex)
 
-        def restore():
-            unchanged = len(self.documents) == len(documents) and all(
+        def unchanged():
+            return len(self.documents) == len(documents) and all(
                 a is b for a, b in zip(self.documents, documents, strict=True)
             )
-            if unchanged:
+
+        def restore():
+            if unchanged():
                 self.documentsPanel.selectDocument(previous)
 
             index = self.indexOfDocument(document)
             if not wasVisible and index is not None and document.visible:
                 self.onDocumentEnable(index)
 
-            if unchanged:
+            # asked again: hiding it refreshes panels that let events through
+            # (Compare Peak Lists yields), so a document may have opened since
+            if unchanged():
                 self.documentsSoloCurrent, self.documentsSoloPrevious = solo
 
         return restore

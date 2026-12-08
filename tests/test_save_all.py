@@ -159,3 +159,23 @@ def test_save_all_skips_documents_closed_while_it_asks():
     main_frame.mainFrame.onDocumentSaveAll(stand_in)
 
     assert saved == [first, last]
+
+
+def test_a_document_opened_while_hiding_the_shown_one_keeps_the_solo_state_cleared():
+    frame = Frame(visible=[True, False], current=0)
+    frame.documentsSoloCurrent = 0
+    frame.documentsSoloPrevious = {0: True, 1: False}
+    enable = frame.onDocumentEnable
+
+    def enableAndYield(docIndex):
+        enable(docIndex)
+        if not frame.documents[docIndex].visible:
+            frame.load()  # a panel refresh let a handover through
+
+    frame.onDocumentEnable = enableAndYield
+    restore = frame.showDocumentWhileAsking(1)
+    restore()
+
+    assert frame.shown() == [True, False, True]
+    assert frame.documentsSoloCurrent is None
+    assert frame.documentsSoloPrevious == {}
