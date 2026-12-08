@@ -2728,6 +2728,12 @@ class mainFrame(wx.Frame):
             finally:
                 restore()
 
+            # files handed over by another launch are opened while the dialog
+            # waits, and a session among them replaces the documents
+            docIndex = self.indexOfDocument(document)
+            if docIndex is None:
+                return False
+
         # init processing gauge
         gauge = mwx.gaugePanel(self, "Formatting data...")
         gauge.show()
@@ -2754,6 +2760,11 @@ class mainFrame(wx.Frame):
 
         # close processing gauge
         gauge.close()
+
+        # the gauge lets other events through as well
+        docIndex = self.indexOfDocument(document)
+        if docIndex is None:
+            return False
 
         # processing failed
         if failed:
@@ -2796,19 +2807,35 @@ class mainFrame(wx.Frame):
 
     # ----
 
+    def indexOfDocument(self, document):
+        """Index of an open document, or None once it has been closed."""
+
+        for docIndex, item in enumerate(self.documents):
+            if item is document:
+                return docIndex
+        return None
+
+    # ----
+
     def showDocumentWhileAsking(self, docIndex):
         """Show and select a document while a dialog asks about it.
 
         Returns a function that puts back the visibility, selection and solo
         state from before. Save All asks about one document after another;
         leaving each one shown made every following redraw slower.
+
+        Documents opened or closed while the dialog waits (another launch
+        hands its files over through the event loop) set their own selection
+        and clear the solo state; then only the shown document is hidden again.
         """
 
         if docIndex == self.currentDocument:
             return lambda: None
 
+        documents = list(self.documents)
+        document = documents[docIndex]
         previous = self.currentDocument
-        wasVisible = self.documents[docIndex].visible
+        wasVisible = document.visible
         solo = (self.documentsSoloCurrent, dict(self.documentsSoloPrevious))
 
         if not wasVisible:
@@ -2816,10 +2843,18 @@ class mainFrame(wx.Frame):
         self.documentsPanel.selectDocument(docIndex)
 
         def restore():
-            self.documentsPanel.selectDocument(previous)
-            if not wasVisible and self.documents[docIndex].visible:
-                self.onDocumentEnable(docIndex)
-            self.documentsSoloCurrent, self.documentsSoloPrevious = solo
+            unchanged = len(self.documents) == len(documents) and all(
+                a is b for a, b in zip(self.documents, documents, strict=True)
+            )
+            if unchanged:
+                self.documentsPanel.selectDocument(previous)
+
+            index = self.indexOfDocument(document)
+            if not wasVisible and index is not None and document.visible:
+                self.onDocumentEnable(index)
+
+            if unchanged:
+                self.documentsSoloCurrent, self.documentsSoloPrevious = solo
 
         return restore
 
@@ -2832,9 +2867,13 @@ class mainFrame(wx.Frame):
         document that fails to save (the error is shown) doesn't stop the others.
         """
 
-        # save documents
-        for docIndex, document in enumerate(self.documents):
-            if document.dirty and self.onDocumentSave(docIndex=docIndex) is None:
+        # save documents (those still open: files handed over by another
+        # launch can open or close some while a dialog waits)
+        for document in list(self.documents):
+            docIndex = self.indexOfDocument(document)
+            if docIndex is None or not document.dirty:
+                continue
+            if self.onDocumentSave(docIndex=docIndex) is None:
                 return
 
     # ----
