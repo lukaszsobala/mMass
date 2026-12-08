@@ -198,13 +198,17 @@ def test_text_reads_as_a_peak_list_when_asked(tmp_path):
     parser = mspy.parseXY(str(path))
 
     peaks = parser.scan("peaklist")
+    assert isinstance(peaks, mspy.scan)
     assert not peaks.hasprofile()
     assert [(p.mz, p.ai) for p in peaks.peaklist] == [(1000.5, 200.0), (1500.25, 300.0)]
 
     # the older name of the same thing
-    assert len(parser.scan("discrete").peaklist) == 2
+    discrete = parser.scan("discrete")
+    assert isinstance(discrete, mspy.scan)
+    assert len(discrete.peaklist) == 2
 
     profile = parser.scan()
+    assert isinstance(profile, mspy.scan)
     assert profile.hasprofile() and not profile.haspeaks()
 
 
