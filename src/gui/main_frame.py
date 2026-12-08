@@ -2703,31 +2703,30 @@ class mainFrame(wx.Frame):
             or (evt and evt.GetId() == ID_documentSaveAs)
         ):
 
-            # ensure document is selected
-            if docIndex != self.currentDocument:
-                if not self.documents[docIndex].visible:
-                    self.onDocumentEnable(docIndex)
-                self.documentsPanel.selectDocument(docIndex)
-
             # ask for name (default to the document's own folder, not a
-            # globally shared last-used directory)
+            # globally shared last-used directory), showing which document
+            # it is for
             fileName = document.title + ".msd"
             saveDir = mwx.saveDialogDir(document.path, config.main["lastDir"])
-            dlg = wx.FileDialog(
-                self,
-                "Save",
-                saveDir,
-                fileName,
-                "mMass Spectrum Document|*.msd",
-                wx.FD_SAVE | wx.FD_OVERWRITE_PROMPT,
-            )
-            if dlg.ShowModal() == wx.ID_OK:
-                path = dlg.GetPath()
-                config.main["lastDir"] = os.path.split(path)[0]
-                dlg.Destroy()
-            else:
-                dlg.Destroy()
-                return None
+            restore = self.showDocumentWhileAsking(docIndex)
+            try:
+                dlg = wx.FileDialog(
+                    self,
+                    "Save",
+                    saveDir,
+                    fileName,
+                    "mMass Spectrum Document|*.msd",
+                    wx.FD_SAVE | wx.FD_OVERWRITE_PROMPT,
+                )
+                if dlg.ShowModal() == wx.ID_OK:
+                    path = dlg.GetPath()
+                    config.main["lastDir"] = os.path.split(path)[0]
+                    dlg.Destroy()
+                else:
+                    dlg.Destroy()
+                    return None
+            finally:
+                restore()
 
         # init processing gauge
         gauge = mwx.gaugePanel(self, "Formatting data...")
@@ -2760,20 +2759,18 @@ class mainFrame(wx.Frame):
         if failed:
             wx.Bell()
 
-            # ensure document is selected
-            if docIndex != self.currentDocument:
-                if not self.documents[docIndex].visible:
-                    self.onDocumentEnable(docIndex)
-                self.documentsPanel.selectDocument(docIndex)
-
-            # show error message
-            dlg = mwx.dlgMessage(
-                self,
-                title="Unable to save the document.",
-                message="Please ensure that you have sufficient permissions\nto write into the document folder.",
-            )
-            dlg.ShowModal()
-            dlg.Destroy()
+            # show error message, showing which document it is about
+            restore = self.showDocumentWhileAsking(docIndex)
+            try:
+                dlg = mwx.dlgMessage(
+                    self,
+                    title="Unable to save the document.",
+                    message="Please ensure that you have sufficient permissions\nto write into the document folder.",
+                )
+                dlg.ShowModal()
+                dlg.Destroy()
+            finally:
+                restore()
             return False
 
         # update document meta
@@ -2796,6 +2793,35 @@ class mainFrame(wx.Frame):
 
         # document saved
         return True
+
+    # ----
+
+    def showDocumentWhileAsking(self, docIndex):
+        """Show and select a document while a dialog asks about it.
+
+        Returns a function that puts back the visibility, selection and solo
+        state from before. Save All asks about one document after another;
+        leaving each one shown made every following redraw slower.
+        """
+
+        if docIndex == self.currentDocument:
+            return lambda: None
+
+        previous = self.currentDocument
+        wasVisible = self.documents[docIndex].visible
+        solo = (self.documentsSoloCurrent, dict(self.documentsSoloPrevious))
+
+        if not wasVisible:
+            self.onDocumentEnable(docIndex)
+        self.documentsPanel.selectDocument(docIndex)
+
+        def restore():
+            self.documentsPanel.selectDocument(previous)
+            if not wasVisible and self.documents[docIndex].visible:
+                self.onDocumentEnable(docIndex)
+            self.documentsSoloCurrent, self.documentsSoloPrevious = solo
+
+        return restore
 
     # ----
 
