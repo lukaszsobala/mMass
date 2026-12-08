@@ -618,8 +618,9 @@ def test_cancel_skips_the_other_text_files_too(main):
         (dlg_text_data.ID_PEAKLIST, False, "peaklist", False),
     ):
         dlg = dlg_text_data.dlgTextData(frame, "/data/peaks.csv", "peaklist", others=3)
+        assert dlg.others_check is not None
         dlg.others_check.SetValue(ticked)
-        dlg.EndModal = lambda code: None
+        dlg.EndModal = lambda retCode: None
         dlg.onButton(wx.CommandEvent(wx.wxEVT_BUTTON, button))
         assert (dlg.choice, dlg.forOthers) == (choice, forOthers)
         dlg.Destroy()
@@ -627,6 +628,7 @@ def test_cancel_skips_the_other_text_files_too(main):
 
 def test_after_cancel_the_queued_text_files_are_not_asked(main, monkeypatch):
     from types import SimpleNamespace
+    from typing import Any, cast
 
     from gui import main_frame
 
@@ -645,12 +647,13 @@ def test_after_cancel_the_queued_text_files_are_not_asked(main, monkeypatch):
 
     monkeypatch.setattr(main_frame, "dlgTextData", Cancelled)
     monkeypatch.setattr(main_frame.mspy, "guessDataType", lambda path: "peaklist")
-    frame = SimpleNamespace(
+    # askTextData is called unbound with a stand-in for the frame
+    frame = cast(Any, SimpleNamespace(
         tmpTextData=False,
         tmpDocumentQueue=["a.csv", "b.csv", "c.csv"],
         getDocumentType=lambda path: "XY",
         closeBatchGauge=lambda: None,
-    )
+    ))
 
     answers = [main_frame.mainFrame.askTextData(frame, path) for path in frame.tmpDocumentQueue]
 
@@ -683,8 +686,11 @@ def test_undo_tells_the_panel_as_typing_does(typing):
 def test_fields_that_opt_out_or_cannot_be_edited_are_left_alone(main):
     frame = main[0]
     history = shortcuts.TypingHistory()
-    sequence = wx.TextCtrl(frame)
-    sequence.typingHistory = False
+
+    class SequenceField(wx.TextCtrl):  # opts out as the sequence editor does
+        typingHistory = False
+
+    sequence = SequenceField(frame)
     readOnly = wx.TextCtrl(frame, style=wx.TE_READONLY)
 
     assert history.keeps(wx.TextCtrl(frame))
