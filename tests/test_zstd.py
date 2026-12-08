@@ -10,7 +10,7 @@ import base64
 
 import numpy
 import pytest
-import zstandard
+from compression import zstd
 
 import mspy
 from mspy import numpress
@@ -71,7 +71,7 @@ def _dict_encode(values, precision, oneByteAt256=False):
 
 
 def _zstd(raw):
-    return zstandard.ZstdCompressor().compress(raw)
+    return zstd.compress(raw)
 
 
 def _b64(raw):
